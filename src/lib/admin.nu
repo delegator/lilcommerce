@@ -1,6 +1,7 @@
 # Store administration for the builder: list BigCommerce custom widget
-# templates that no local widget manages, and import one into widgets/<slug>.
-# Import only reads from BigCommerce; it never writes there.
+# templates that no local widget manages, import one into widgets/<slug>, or
+# delete one from the store. Import only reads from BigCommerce; delete-store
+# is the only call here that writes there.
 
 use bc.nu
 use widget.nu
@@ -26,13 +27,20 @@ export def error-id [uuid: string]: nothing -> string {
   $"import-error-($uuid | str replace --all '-' '')"
 }
 
+# True for a template uuid safe to put in a route, href or @post: hex and dashes.
+# Routes check it before any client call.
+export def valid-uuid [uuid: any]: nothing -> bool {
+  ($uuid | describe) == "string" and ($uuid | parse --regex '(?i)^[0-9a-f-]+$' | is-not-empty)
+}
+
 def non-empty-query [q: any]: nothing -> any {
   if ($q | describe) == "string" and $q != "" { $q } else { null }
 }
 
 # Custom templates on the store that no widget in widgets/ manages.
 # {ok, error, rows, total, managed}: rows sorted by name, each with a
-# pre-filled slug distinct from folders and from earlier rows.
+# pre-filled slug distinct from folders and from earlier rows. Templates whose
+# uuid fails `valid-uuid` get no row.
 export def unmanaged []: nothing -> record {
   let r = (do (client).list)
   if not $r.ok {
@@ -45,7 +53,7 @@ export def unmanaged []: nothing -> record {
   let managed = ($local | where {|w| $w.template_uuid in $store_uuids } | get slug)
   let rows = (
     $custom
-    | where {|t| $t.uuid not-in $local_uuids }
+    | where {|t| (valid-uuid ($t | get --optional uuid)) and $t.uuid not-in $local_uuids }
     | sort-by name
     | reduce --fold [] {|t, acc|
       let slug = (widget slugify ($t.name | default "") $t.uuid --taken ($acc | get --optional slug | default []))
@@ -79,4 +87,45 @@ export def import-one [uuid: string, slug: string]: nothing -> record {
   null | .append $"settings.($slug)" --meta {autopush: false} --ttl "last:10" | ignore
   null | .append $"pushed.($slug)" --meta {hash: $hash, uuid: $uuid} --ttl "last:10" | ignore
   {ok: true, error: null, slug: $slug}
+}
+
+const MANAGED_REFUSAL = "Delete it from the widget list instead"
+const CONFIRM_MISMATCH = "Type the template name exactly to confirm."
+
+# Re-fetch `uuid` for a delete: {ok, error, template}. Unknown uuids carry the
+# bc 404 text; templates whose kind is not "custom" are refused (built-ins are
+# never deleted here).
+export def store-template [uuid: string]: nothing -> record {
+  let r = (do (client).get $uuid)
+  if not $r.ok { return {ok: false, error: $r.error, template: null} }
+  if ($r.data | get --optional kind) != "custom" {
+    return {ok: false, error: "Only custom widget templates can be deleted here.", template: null}
+  }
+  {ok: true, error: null, template: $r.data}
+}
+
+# Refusal text when a local widget manages `uuid`, else null.
+export def managed-refusal [uuid: string]: nothing -> any {
+  let local = (widget list | where template_uuid == $uuid)
+  if ($local | is-empty) { return null }
+  $"widgets/($local | first | get slug) manages this template. ($MANAGED_REFUSAL)."
+}
+
+# Delete custom template `uuid` from BigCommerce. Refused when a local widget
+# manages it; `confirm` must equal the template name exactly (no trim,
+# case-sensitive). A 404 on delete means it was already gone: success with a
+# note. {ok, error, name, note}.
+export def delete-store [uuid: string, confirm: string]: nothing -> record {
+  let t = (store-template $uuid)
+  if not $t.ok { return {ok: false, error: $t.error, name: null, note: null} }
+  let name = ($t.template | get --optional name)
+  let refusal = (managed-refusal $uuid)
+  if $refusal != null { return {ok: false, error: $refusal, name: $name, note: null} }
+  if ($name | describe) != "string" or $name == "" or $confirm != $name {
+    return {ok: false, error: $CONFIRM_MISMATCH, name: $name, note: null}
+  }
+  let d = (do (client).delete $uuid)
+  if $d.ok { return {ok: true, error: null, name: $name, note: null} }
+  if $d.status == 404 { return {ok: true, error: null, name: $name, note: "It was already gone."} }
+  {ok: false, error: $d.error, name: $name, note: null}
 }
