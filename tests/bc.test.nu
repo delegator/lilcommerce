@@ -49,6 +49,14 @@ assert equal $l.ok false
 assert equal $l.status 0
 assert ($l.error | str contains "BC_STORE_HASH")
 
+# A null --query (what the pipeline passes for widgets without one) is accepted: no throw, no credentials -> ok false.
+let cn = (bc template create --name x --template y --schema [] --query null)
+assert equal $cn.ok false
+assert equal $cn.status 0
+let un = (bc template update u --name x --template y --schema [] --query null)
+assert equal $un.ok false
+assert equal $un.status 0
+
 assert equal (bc explain 502 "preview") "BigCommerce could not render this template, usually a Handlebars error the local check missed."
 assert equal (bc explain 502 "get") "BigCommerce had a server error. Try again; if it persists, check status.bigcommerce.com."
 assert equal (bc explain 401 "get") "BigCommerce rejected the API token. Check BC_ACCESS_TOKEN (needs Content: modify)."

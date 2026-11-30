@@ -339,8 +339,6 @@ let e = (pipeline run "w-numid" --mode open --client (stub $log))
 assert equal (ev $e bc).error "Not in BigCommerce yet — push to see its render."
 assert equal (calls $log | length) 0
 
-rm -rf $dir
-print "pipeline.test.nu: ok"
 
 # --- storefront_api_query: sent on create, update, publish, 404 re-create; null without ---
 fresh "w-q"
@@ -371,3 +369,14 @@ assert equal (payload-hash "N" "T" $s null) ({name: "N", template: "T", schema: 
 assert equal (payload-hash "N" "T" $s "") (payload-hash "N" "T" $s null)
 assert not ((payload-hash "N" "T" $s "q1") == (payload-hash "N" "T" $s null))
 assert not ((payload-hash "N" "T" $s "q1") == (payload-hash "N" "T" $s "q2"))
+# Empty-string query is normalised to no query: null is sent, hash matches the no-query hash.
+fresh "w-eq"
+let eqfile = (wfile "w-eq" widget.json)
+open $eqfile | upsert bigcommerce.storefront_api_query "" | save --force $eqfile
+let log = $"($dir)/eq.log"
+let e = (pipeline run "w-eq" --mode push --client (stub $log))
+assert equal (calls $log | where call == create | first).query null
+assert equal (ev $e push).payload_hash (payload-hash "Test" (open --raw (wfile "w-eq" template.html)) (open (wfile "w-eq" schema.json)) null)
+
+rm -rf $dir
+print "pipeline.test.nu: ok"

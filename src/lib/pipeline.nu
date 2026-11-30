@@ -210,7 +210,7 @@ export def "pipeline run" [
   let live = (store-live)
   let name = ($meta | get --optional name | default $slug)
   let raw_query = if (is-record $bcmeta) { $bcmeta | get --optional storefront_api_query } else { null }
-  let query = if ($raw_query | describe) == "string" { $raw_query } else { null }
+  let query = if ($raw_query | describe) == "string" and $raw_query != "" { $raw_query } else { null }
   # Identifies what a push sends; widget.json's uuid is not part of it
   # (the uuid is compared separately, against --last-uuid).
   let payload_hash = (payload-hash $name $template $schema.value $query)
