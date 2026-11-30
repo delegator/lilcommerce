@@ -48,3 +48,18 @@ The preview iframe has no theme CSS unless you configure `LILCOMMERCE_PREVIEW_CS
 ## Where your settings state lives
 
 Auto-push on/off and the last-pushed hash are kept in `.data/lilcommerce/` in your checkout (ignored by version control, so each checkout and jj workspace has its own). The builder's port is chosen on first run and cached there in `.data/lilcommerce/port`, so its URL stays stable; if that port is busy, `lilcommerce` stops with an error and `lilcommerce --reset-port` picks a new one. Widget files are the only thing that matters long term.
+
+## Importing a widget from the store
+
+If the store already has custom widget templates, open **Import from store** on the index page. It lists the custom templates that no widget in `widgets/` manages. Check the slug (pre-filled from the name; you can change it) and click **Import**. The builder writes `widgets/<slug>/` with `template.html`, `schema.json`, a `config.json` seeded from the schema defaults, and a `widget.json` holding the existing template uuid, so later pushes update that template in place.
+
+- Imported widgets start with **Auto-push** off, and the import counts as the last push, so nothing is sent to the store until you change the widget and push.
+- If a template has a Storefront GraphQL query, it is kept in `widget.json` as `bigcommerce.storefront_api_query` and sent on every push. Edit it there by hand if you need to change it. The local preview does not have the data the query returns.
+- A template already managed by a local widget is not listed. If the store has several channels, the list shows each template's channel.
+
+## Deleting widgets
+
+- **Local widget:** click **Delete** on the index page. Type the widget's slug to confirm. You can tick **Also delete the template from BigCommerce**; when you do, the store template is deleted first, and the folder is removed only if that worked.
+- **Store template:** on **Import from store**, **Delete** removes a template that no local widget manages, from BigCommerce. Type the template's name to confirm.
+
+Deleting is allowed on a live store, with a warning. Placed widgets that use a deleted template may stop rendering, and BigCommerce does not say where a template is used. Deletes cannot be undone, and the one-developer-at-a-time warning applies.
