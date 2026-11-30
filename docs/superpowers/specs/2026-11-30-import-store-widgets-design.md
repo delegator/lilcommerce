@@ -1,7 +1,7 @@
-# Import store widgets — design
+# Import and delete store widgets — design
 
 Date: 2026-11-30
-Status: draft, builder-checked (awaiting approval)
+Status: approved (import); delete section added at approval, awaiting sign-off
 Parent spec: `2026-11-30-lilcommerce-design.md` ("Future work: Import existing custom widgets")
 
 ## Intent
@@ -24,6 +24,10 @@ template in place.
 - One-click import (with an editable slug) that writes a complete widget
   folder and opens it.
 - The imported widget pushes to the **existing** template (no duplicate).
+- Delete from both lists (added at approval): an unmanaged store template
+  from the Import page, and a local widget (optionally with its store
+  template) from the index. Every delete goes through a separate
+  confirmation screen that must be completed before anything is removed.
 
 ## Non-goals
 
@@ -39,6 +43,10 @@ template in place.
 
 ## Anti-goals
 
+- Any delete happening from a single click, from a GET, from another
+  site's page, or without the developer typing the name to confirm.
+- Deleting a store template that a local widget still manages via the
+  Import page's delete (that path is for unmanaged templates only).
 - Importing creates or changes anything on the store. Import is read-only
   against BigCommerce; the first change to the store is the developer's
   first push.
@@ -214,6 +222,58 @@ and the 404 fallback that re-creates the template).
 - Editing the query is done by hand in `widget.json` (documented in help);
   no UI.
 
+### Delete (added at approval)
+
+The developer asked for delete in both listings, each guarded by a
+confirmation screen. Shared rules:
+
+- The list row has a **Delete** link (styled as a secondary/contrast
+  button). It is a plain link to a confirmation page; GETs never delete.
+- The confirmation page states exactly what will be removed and what can't
+  be undone, and has a text field "Type `<name>` to confirm". The
+  **Delete permanently** button stays disabled (Datastar
+  `data-attr:disabled`) until the field matches exactly. A **Cancel** link
+  returns to the list.
+- The POST re-checks everything server-side (the confirmation text must
+  match exactly, and the target is re-fetched), so the disabled button is
+  a convenience, not the guard. POSTs keep the cross-origin 403 guard.
+- On success: redirect back to the list with a one-line notice
+  (`?deleted=<name>`, shown once by the list page, text-escaped). On
+  failure: inline error on the confirmation page; nothing removed.
+- Deletes work even when `LILCOMMERCE_STORE_LIVE` is set (cleanup on a live
+  store is the realistic case), but the confirmation page then adds a
+  "Store is live" warning. *(my call)*
+
+**A. Store template (Import page).**
+`GET /import/:uuid/delete` → confirmation page: name, uuid, last modified,
+channel, a note if it has a Storefront query, and the warning: "This
+deletes the template from BigCommerce. Any placed widgets that use it on
+storefront pages may stop rendering. BigCommerce does not say where it is
+used. This cannot be undone." Confirm by typing the **template name**.
+`POST /import/:uuid/delete` (signals `{confirm}`): re-fetch with
+`bc template get`; refuse if a local `widget.json` now manages that uuid
+("Delete it from the widget list instead"); require `confirm == name`;
+`bc template delete`; 404 counts as already gone → success with a note.
+Redirect to `/import?deleted=<name>`.
+
+**B. Local widget (index).**
+`GET /w/:slug/delete` → confirmation page: name, slug, folder path,
+template uuid (or "not pushed"). A checkbox **"Also delete the template
+from BigCommerce"**, off by default, absent when there is no uuid; when
+it is ticked, the page shows the same store warning as A. Confirm by typing
+the **slug**. Text: "Deleting the folder removes local files; if they
+were committed you can restore them from git."
+`POST /w/:slug/delete` (signals `{confirm, also_store}`): require
+`confirm == slug` and that the folder exists. If `also_store` is set and the
+widget has a uuid: `bc template delete` **first**. A failure aborts with
+the folder kept (404 = already gone, continue). Then remove the folder
+(`widget remove`: a slug-validated `rm -r` of `widgets/<slug>` only). Then
+reset per-slug store state (`settings.<slug> {autopush: true}`,
+`pushed.<slug> {}`), so a future widget reusing the slug starts clean.
+Redirect to `/?deleted=<name>`.
+Open tabs for that widget already handle a vanished folder (the existing
+`missing` patch).
+
 ### Help & docs
 
 - `src/help/getting-started.md`: short "Importing a widget from the store"
@@ -243,6 +303,18 @@ and the 404 fallback that re-creates the template).
   (with a `storefront_api_query`), and the query survives an update and a
   `create_new_version` update.
 
+### Testing: delete
+
+- `tests/widget.test.nu`: `widget remove` deletes only the named folder,
+  rejects bad slugs (`..`, `/`, empty) and missing folders.
+- `tests/serve.test.nu` with a stub client: GET confirmation pages render
+  (and 404 for unknown slug/uuid); POSTs: wrong/missing confirm → error,
+  nothing removed; correct confirm → removed + redirect; A refuses a managed
+  uuid; B with `also_store` calls the client delete before removing the folder
+  and keeps the folder when it fails; 404 from BC is treated as gone;
+  cross-origin POST → 403; GET never deletes.
+- `tests/bc.live.nu` already deletes its `zz-test-*` template.
+
 ## Left to the builder
 
 - Exact page/limit loop shape and whether `request` grows a flag or a
@@ -258,5 +330,8 @@ and the 404 fallback that re-creates the template).
   carried from the list page.
 - Slug pre-fill with collision suffix; fallback `widget-<uuid8>`.
 - Channel column only when templates span several channels.
+- Delete: type the template name (A) or the slug (B) to confirm; deletes
+  allowed on a live store with an extra warning; the store delete runs before
+  the folder delete; per-slug state reset on local delete.
 - No overwrite/re-import of existing folders.
 - Imported widget name = BigCommerce template name.
