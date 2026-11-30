@@ -15,6 +15,8 @@ let
     runtimeInputs = [
       pkgs.bash
       pkgs.coreutils
+      pkgs.git
+      pkgs.gnugrep
       pkgs.nodejs_24
       pkgs.nushell
       http-nu

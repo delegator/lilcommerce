@@ -56,6 +56,8 @@
         };
       });
 
+      devshellModules.data-ignore = ./nix/devshell/data-ignore.nix;
+
       checks = eachSystem (pkgs: {
         offline = (checksFor pkgs).offline;
         package = self.packages.${pkgs.stdenv.hostPlatform.system}.lilcommerce;
@@ -69,6 +71,7 @@
         {
           default = pkgs.devshell.mkShell {
             name = "lilcommerce";
+            imports = [ self.devshellModules.data-ignore ];
             packages = [
               pkgs.nushell
               pkgs.nodejs_24
