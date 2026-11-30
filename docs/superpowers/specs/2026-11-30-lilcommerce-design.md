@@ -307,9 +307,6 @@ user to create it.
 
 ## Future work
 
-- **Import existing custom widgets** (`lilcommerce import`): list the
-  store's custom widget templates (`GET /v3/content/widget-templates`,
-  `kind=custom`), and for a chosen template write `widgets/<slug>/` with
-  `template.html`, `schema.json`, a `config.json` seeded from the schema
-  defaults, and `widget.json` holding its name and existing
-  `template_uuid`, so later pushes update it in place.
+- **Import existing custom widgets**: done; see
+  `2026-11-30-import-store-widgets-design.md` (import page, store and local
+  delete).

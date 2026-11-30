@@ -114,6 +114,10 @@ nix flake update lilcommerce
 
 The first build compiles http-nu 0.19 from source (about 10 minutes, no binary cache). It is pinned here because nixpkgs ships 0.17.2; the pin can be dropped once nixpkgs carries 0.19 or newer.
 
-## Future work
+## Importing and deleting widgets
 
-`lilcommerce import`: list the store's custom widget templates and write a chosen one to `widgets/<slug>/` (template, schema, a config seeded from the schema defaults, and `widget.json` with its existing template uuid) so later pushes update it in place. See the design spec.
+- **Import from store** (link on the index page) lists the store's custom widget templates that no widget in `widgets/` manages. Pick a slug (pre-filled from the name) and click **Import**: it writes `widgets/<slug>/` (template, schema, a `config.json` seeded from the schema defaults, and `widget.json` with the existing template uuid). Later pushes update the store template in place. Imported widgets start with auto-push off, and the import counts as the last push, so nothing is pushed until you change it.
+- A template's Storefront GraphQL query (`storefront_api_query`) is kept in `widget.json` under `bigcommerce.storefront_api_query` and sent on every push. Edit it there by hand; the local preview does not have its data.
+- **Delete** on the Import page deletes an unmanaged template from BigCommerce. **Delete** on the index deletes a local widget folder, optionally together with its store template. Both go through a confirmation page where you type the template name (store) or the slug (local). The store delete runs first. Deleting from a live store (`LILCOMMERCE_STORE_LIVE`) is allowed, with a warning. Placed widgets that use a deleted template may stop rendering, and BigCommerce does not say where a template is used. Deletes cannot be undone.
+
+The single-developer warning above applies to these too. See the design spec in `docs/superpowers/specs/2026-11-30-import-store-widgets-design.md`.

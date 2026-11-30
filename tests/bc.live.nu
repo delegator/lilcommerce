@@ -5,9 +5,10 @@ use bc.nu
 let name = $"zz-test-(random chars --length 8)"
 let schema = [{type: "tab", label: "Content", sections: [{settings: [{type: "input", label: "Heading", id: "heading", default: "Hi"}]}]}]
 let good = '<h2>{{heading}}</h2>'
+let query = 'query { site { settings { storeName } } }'
 let broken = '{{#if heading}}<h2>{{heading}}</h2>'
 
-let c = (bc template create --name $name --template $good --schema $schema)
+let c = (bc template create --name $name --template $good --schema $schema --query $query)
 if not $c.ok {
   error make {msg: $"create failed: ($c | to json --raw)"}
 }
@@ -16,6 +17,11 @@ print $"created ($name) ($uuid)"
 
 let outcome = try {
   let v0 = $c.data.current_version_uuid
+
+  let l = (bc template list)
+  assert $l.ok $"list: ($l | to json --raw)"
+  assert ($l.data | any {|t| $t.uuid == $uuid}) "created template missing from list"
+  print "ok template list contains the new template"
 
   let p = (bc template preview $uuid {heading: "Hello Live"})
   assert $p.ok $"preview: ($p | to json --raw)"
@@ -36,11 +42,17 @@ let outcome = try {
   assert $u1.ok $"update: ($u1 | to json --raw)"
   assert equal $u1.data.current_version_uuid $v0
   print "ok forced update keeps current_version_uuid"
+  let g1 = (bc template get $uuid)
+  assert equal ($g1.data | get --optional storefront_api_query) $query
+  print "ok query kept after update without --query"
 
-  let u2 = (bc template update $uuid --template '<h4>{{heading}}</h4>' --new-version)
+  let u2 = (bc template update $uuid --template '<h4>{{heading}}</h4>' --new-version --query $query)
   assert $u2.ok
   assert ($u2.data.current_version_uuid != $v0) "new version expected"
   print "ok --new-version changes current_version_uuid"
+  let g2 = (bc template get $uuid)
+  assert equal ($g2.data | get --optional storefront_api_query) $query
+  print "ok query kept after --new-version with --query"
 
   let ub = (bc template update $uuid --template $broken)
   assert $ub.ok $"broken update: ($ub | to json --raw)"
