@@ -2,8 +2,10 @@
 # Libraries resolve through `-I src/lib`; state lives in the --store.
 #
 # Routes:
-#   GET  /                    index: widgets, single-developer warning, New widget form
+#   GET  /                    index: widgets, single-developer warning, New widget form (?deleted=<name> notice)
 #   POST /new                 signals {slug, name} -> scaffold + redirect, or inline errors (SSE)
+#   GET  /w/:slug/delete      typed-slug confirmation page (404 missing page for unknown/bad slugs)
+#   POST /w/:slug/delete      signals {confirm, also_store} -> [store delete] + folder removal + redirect, or #confirm-error (SSE)
 #   GET  /w/:slug             widget page (404 page when the folder is missing)
 #   GET  /import              store templates no widget manages (?deleted=<name>&note= notice)
 #   POST /import/:uuid        signals {slug_<uuid w/o dashes>} -> import + redirect, or row error (SSE)
@@ -112,8 +114,34 @@ def store-delete [uuid: string, body: string, req: record]: nothing -> any {
   [($"/import?($query)" | to datastar-redirect)] | to sse
 }
 
-def index []: nothing -> any {
-  index-page (widget list | each {|w| $w | insert status (stream status $w.slug) })
+def index [deleted?: any]: nothing -> any {
+  index-page (widget list | each {|w| $w | insert status (stream status $w.slug) }) $deleted
+}
+
+# GET confirmation page for deleting local widget `slug`. Never deletes.
+def local-delete-screen [slug: string]: nothing -> any {
+  let info = if (stream valid-slug $slug) { stream widget-info $slug } else { null }
+  if $info == null { return (missing-page $slug | with-status 404) }
+  confirm-page local ($info | insert dir ($env.LILCOMMERCE_WIDGETS_DIR | path join $slug))
+}
+
+# POST: delete local widget `slug` when signal `confirm` is exactly the slug.
+# Only a boolean `also_store: true` also deletes the BigCommerce template.
+def local-delete [slug: string, body: string, req: record]: nothing -> any {
+  let signals = ($body | from datastar-signals $req)
+  let confirm = ($signals | get --optional confirm)
+  let v = ($signals | get --optional also_store)
+  let also_store = (($v | describe) == "bool" and $v)
+  let r = if ($confirm | describe) == "string" {
+    admin delete-local $slug $confirm $also_store
+  } else {
+    {ok: false, error: "Type the widget slug exactly to confirm."}
+  }
+  if not $r.ok {
+    return ([((confirm-error $r.error).__html | to datastar-patch-elements)] | to sse)
+  }
+  # build-query percent-encodes quotes, so the URL is safe in the redirect's JS string.
+  [($"/?({deleted: $r.name} | url build-query)" | to datastar-redirect)] | to sse
 }
 
 def widget-screen [slug: string]: nothing -> any {
@@ -170,7 +198,7 @@ def pico []: nothing -> any {
   let body = $in
   if $req.method == "POST" and (cross-origin $req) { return (forbidden) }
   $body | dispatch $req [
-    (route {method: GET path: "/"} {|req ctx| index })
+    (route {method: GET path: "/"} {|req ctx| index ($req | get --optional query.deleted) })
 
     (route {method: POST path: "/new"} {|req ctx| new-widget $in $req })
 
@@ -222,6 +250,14 @@ def pico []: nothing -> any {
     (route {method: GET path-matches: "/w/:slug/stream" has-header: {accept: "text/event-stream"}} {|req ctx|
       if not (stream valid-slug $ctx.slug) { return (not-found) }
       stream follow $ctx.slug | to sse
+    })
+
+    # Before GET /w/:slug. The slug is checked before any file or BigCommerce access.
+    (route {method: GET path-matches: "/w/:slug/delete"} {|req ctx| local-delete-screen $ctx.slug })
+
+    (route {method: POST path-matches: "/w/:slug/delete"} {|req ctx|
+      if not (stream valid-slug $ctx.slug) { return (not-found) }
+      local-delete $ctx.slug $in $req
     })
 
     (route {method: GET path-matches: "/w/:slug"} {|req ctx| widget-screen $ctx.slug })
