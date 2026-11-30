@@ -41,10 +41,24 @@
     {
       packages = eachSystem (pkgs: {
         http-nu = import ./nix/http-nu.nix { inherit pkgs; };
+        lilcommerce = import ./nix/package.nix {
+          inherit pkgs;
+          http-nu = self.packages.${pkgs.stdenv.hostPlatform.system}.http-nu;
+          assets = assetsFor pkgs;
+        };
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.lilcommerce;
+      });
+
+      apps = eachSystem (pkgs: {
+        default = {
+          type = "app";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.lilcommerce}/bin/lilcommerce";
+        };
       });
 
       checks = eachSystem (pkgs: {
         offline = (checksFor pkgs).offline;
+        package = self.packages.${pkgs.stdenv.hostPlatform.system}.lilcommerce;
       });
 
       devShells = eachSystem (
