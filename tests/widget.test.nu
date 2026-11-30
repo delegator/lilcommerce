@@ -97,6 +97,12 @@ assert equal $hr.storefront_api_query null
 assert equal (widget import "hero" $tpl).error (widget valid-slug "hero")
 assert equal (widget import "hero" $tpl).ok false
 assert equal (ls --all --short-names $env.LILCOMMERCE_WIDGETS_DIR | where name =~ '^\.import-' | length) 0
+# failed write cleans up its temp dir and leaves no widget folder
+let broken = (widget import "broken" {uuid: "u-2", name: "Broken", schema: []})
+assert equal $broken.ok false
+assert (($broken.error | describe) == "string")
+assert equal (ls --all --short-names $env.LILCOMMERCE_WIDGETS_DIR | where name =~ '^\.import-' | length) 0
+assert (not ($env.LILCOMMERCE_WIDGETS_DIR | path join broken | path exists))
 widget import "hq" ($tpl | insert storefront_api_query "query { site { id } }")
 assert equal (open ($env.LILCOMMERCE_WIDGETS_DIR | path join hq widget.json)).bigcommerce.storefront_api_query "query { site { id } }"
 assert equal (widget list | where slug == "hq" | first).storefront_api_query "query { site { id } }"
