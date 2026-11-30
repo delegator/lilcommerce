@@ -57,6 +57,7 @@
       });
 
       devshellModules.data-ignore = ./nix/devshell/data-ignore.nix;
+      devshellModules.lilcommerce = import ./nix/devshell/lilcommerce.nix { inherit self; };
 
       checks = eachSystem (pkgs: {
         offline = (checksFor pkgs).offline;
