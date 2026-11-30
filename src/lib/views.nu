@@ -9,6 +9,7 @@
 use http-nu/html *
 use http-nu/datastar *
 use live.nu [store-live]
+use admin.nu [signal-key error-id]
 
 # Served by serve.nu from $env.LILCOMMERCE_PICO_CSS (Pico 2.1.1, fetched by Nix).
 const PICO_CSS = "/static/pico.min.css"
@@ -284,6 +285,7 @@ export def index-page [widgets: list]: nothing -> record {
         ]
       })
     ])
+    (P [(A {href: "/import", role: button, class: secondary} "Import from store")])
     (ARTICLE {id: new-widget} [
       (H2 "New widget")
       (FORM {data-signals: "{slug: '', name: ''}", "data-on:submit__prevent": "@post('/new')"} [
@@ -302,6 +304,72 @@ export def index-page [widgets: list]: nothing -> record {
         (BUTTON {type: submit} "Create widget")
       ])
     ])
+  ]
+}
+
+const QUERY_NOTE = "Uses a Storefront GraphQL query. LilCommerce keeps it and sends it on every push, but the local preview won't have its data."
+
+# Local "YYYY-MM-DD HH:MM" for a BigCommerce timestamp (raw text if it does not parse).
+def modified [at: any]: nothing -> string {
+  try { $at | into datetime | date to-timezone local | format date "%Y-%m-%d %H:%M" } catch { text $at }
+}
+
+# One store template on the Import page. The slug signal is pre-filled with
+# `to json`, so names and slugs never become JS source.
+def import-row [r: record, channels: bool]: nothing -> record {
+  let key = (signal-key $r.uuid)
+  TR {data-signals: ({($key): $r.slug} | to json --raw)} [
+    (TD (text $r.name))
+    (TD (modified $r.date_modified))
+    (if $channels { TD (text $r.channel_id) } else { [] })
+    (TD [
+      (INPUT {type: text, aria-label: $"Slug for (text $r.name)", ($"data-bind:($key)"): ""})
+      (field-error (error-id $r.uuid))
+      (if $r.has_query { SMALL $QUERY_NOTE } else { [] })
+    ])
+    (TD [
+      (BUTTON {"data-on:click": $"@post\('/import/($r.uuid)')"} "Import")
+      " "
+      (A {href: $"/import/($r.uuid)/delete"} "Delete")
+    ])
+  ]
+}
+
+# Inline error for an Import row (patched by POST /import/:uuid).
+export def import-error [uuid: string, message: string]: nothing -> record {
+  field-error (error-id $uuid) $message
+}
+
+# Import page. result: `admin unmanaged`; deleted: name from ?deleted=.
+export def import-page [result: record, deleted?: any]: nothing -> record {
+  let body = if not $result.ok {
+    [(ARTICLE {class: [notice notice-failed], role: alert} [(P (text $result.error))])]
+  } else if $result.total == 0 {
+    [(P "The store has no custom widget templates.")]
+  } else {
+    let managed = ($result.managed | length)
+    let names = if $managed > 0 { $" \(($result.managed | str join ', '))" } else { "" }
+    let footer = (P [(SMALL $"($result.total) custom templates on the store; ($managed) already managed($names).")])
+    if ($result.rows | is-empty) {
+      [(P "Every custom widget template on the store is already in widgets/.") $footer]
+    } else {
+      let channels = ($result.rows | get channel_id | uniq | length) > 1
+      [
+        (P "Custom widget templates on the store that no widget in widgets/ manages.")
+        (TABLE [
+          (THEAD [(TR [
+            (TH Name) (TH "Last modified") (if $channels { TH Channel } else { [] }) (TH Slug) (TH "")
+          ])])
+          (TBODY ($result.rows | each {|r| import-row $r $channels }))
+        ])
+        $footer
+      ]
+    }
+  }
+  page "Import from store" [
+    (if $deleted != null { P {role: status} $"Deleted (text $deleted)." } else { [] })
+    (single-dev-warning)
+    (SECTION [(H1 "Import from store") ...$body])
   ]
 }
 
