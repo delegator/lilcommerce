@@ -33,6 +33,15 @@ export def valid-uuid [uuid: any]: nothing -> bool {
   ($uuid | describe) == "string" and ($uuid | parse --regex '(?i)^[0-9a-f-]+$' | is-not-empty)
 }
 
+# Slugs of local widgets whose template uuid equals `uuid`, ignoring case
+# (the route accepts any case; BigCommerce may resolve uuids case-insensitively).
+export def managed-by [uuid: string]: nothing -> list<string> {
+  let u = ($uuid | str lowercase)
+  widget list
+  | where {|w| ($w.template_uuid | describe) == "string" and ($w.template_uuid | str lowercase) == $u }
+  | get slug
+}
+
 def non-empty-query [q: any]: nothing -> any {
   if ($q | describe) == "string" and $q != "" { $q } else { null }
 }
@@ -73,13 +82,20 @@ export def unmanaged []: nothing -> record {
 # Fetch template `uuid` and write it to widgets/<slug>. Auto-push starts off
 # and the import counts as already pushed, so nothing is re-pushed unchanged.
 export def import-one [uuid: string, slug: string]: nothing -> record {
-  let existing = (widget list | where template_uuid == $uuid)
+  let existing = (managed-by $uuid)
   if ($existing | is-not-empty) {
-    return {ok: false, error: $"Already imported as ($existing | first | get slug).", slug: $slug}
+    return {ok: false, error: $"Already imported as ($existing | first).", slug: $slug}
   }
   let r = (do (client).get $uuid)
   if not $r.ok { return {ok: false, error: $r.error, slug: $slug} }
   let tpl = $r.data
+  # From here on use the store's canonical uuid, not the route's spelling.
+  let uuid = ($tpl | get --optional uuid)
+  if not (valid-uuid $uuid) { return {ok: false, error: "BigCommerce returned a template without a valid uuid.", slug: $slug} }
+  let existing = (managed-by $uuid)
+  if ($existing | is-not-empty) {
+    return {ok: false, error: $"Already imported as ($existing | first).", slug: $slug}
+  }
   let w = (widget import $slug $tpl)
   if not $w.ok { return {ok: false, error: $w.error, slug: $slug} }
   let query = (non-empty-query ($tpl | get --optional storefront_api_query))
@@ -94,21 +110,25 @@ const CONFIRM_MISMATCH = "Type the template name exactly to confirm."
 
 # Re-fetch `uuid` for a delete: {ok, error, template}. Unknown uuids carry the
 # bc 404 text; templates whose kind is not "custom" are refused (built-ins are
-# never deleted here).
+# never deleted here). `template.uuid` is the store's canonical uuid: callers
+# use it, not the route's spelling, for the managed check, URLs and delete.
 export def store-template [uuid: string]: nothing -> record {
   let r = (do (client).get $uuid)
   if not $r.ok { return {ok: false, error: $r.error, template: null} }
   if ($r.data | get --optional kind) != "custom" {
     return {ok: false, error: "Only custom widget templates can be deleted here.", template: null}
   }
+  if not (valid-uuid ($r.data | get --optional uuid)) {
+    return {ok: false, error: "BigCommerce returned a template without a valid uuid.", template: null}
+  }
   {ok: true, error: null, template: $r.data}
 }
 
-# Refusal text when a local widget manages `uuid`, else null.
-export def managed-refusal [uuid: string]: nothing -> any {
-  let local = (widget list | where template_uuid == $uuid)
-  if ($local | is-empty) { return null }
-  $"widgets/($local | first | get slug) manages this template. ($MANAGED_REFUSAL)."
+# Refusal text when a local widget manages any of `uuids` (case-insensitive), else null.
+export def managed-refusal [...uuids: string]: nothing -> any {
+  let slugs = ($uuids | each {|u| managed-by $u } | flatten | uniq)
+  if ($slugs | is-empty) { return null }
+  $"widgets/($slugs | first) manages this template. ($MANAGED_REFUSAL)."
 }
 
 # Delete custom template `uuid` from BigCommerce. Refused when a local widget
@@ -119,12 +139,13 @@ export def delete-store [uuid: string, confirm: string]: nothing -> record {
   let t = (store-template $uuid)
   if not $t.ok { return {ok: false, error: $t.error, name: null, note: null} }
   let name = ($t.template | get --optional name)
-  let refusal = (managed-refusal $uuid)
+  let canonical = $t.template.uuid
+  let refusal = (managed-refusal $uuid $canonical)
   if $refusal != null { return {ok: false, error: $refusal, name: $name, note: null} }
   if ($name | describe) != "string" or $name == "" or $confirm != $name {
     return {ok: false, error: $CONFIRM_MISMATCH, name: $name, note: null}
   }
-  let d = (do (client).delete $uuid)
+  let d = (do (client).delete $canonical)
   if $d.ok { return {ok: true, error: null, name: $name, note: null} }
   if $d.status == 404 { return {ok: true, error: null, name: $name, note: "It was already gone."} }
   {ok: false, error: $d.error, name: $name, note: null}
