@@ -658,6 +658,206 @@ assert equal (deletes $bc_log | last) "delete aa-04"
 let again_upper = ({slug_AA02: "hero-upper"} | to json | do $handler (req POST "/import/AA-02") | str join)
 assert ($again_upper | str contains "Already imported as hero.") $again_upper
 assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join hero-upper | path exists)
+
+# --- Delete a local widget: GET/POST /w/:slug/delete ---
+const LOCAL_NOTE = "Deleting the folder removes local files; if they were committed you can restore them from git."
+const LOCAL_CONFIRM_ERROR = "Type the widget slug exactly to confirm."
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $del_tpls) $del_tpls)
+$env.LILCOMMERCE_STORE_LIVE = "false"
+let wdir = $env.LILCOMMERCE_WIDGETS_DIR
+let card_dir = ($wdir | path join card)
+def local-post [handler: closure, slug: string, signals: record] {
+  $signals | to json | do $handler (req POST $"/w/($slug)/delete") | str join
+}
+def recreate-card [] {
+  assert equal (widget scaffold card "Card").ok true
+  widget set-uuid card aa-01
+}
+assert equal (open ($card_dir | path join widget.json)).bigcommerce.template_uuid aa-01
+
+# The index links each widget's delete page.
+assert ((html-of (null | do $handler (req GET "/"))) | str contains 'href="/w/card/delete"')
+
+# GET: details, git note, store checkbox (card has a uuid) revealing the store warning.
+let before_deletes = (deletes $bc_log)
+let r = (null | do $handler (req GET "/w/card/delete") | metadata)
+assert equal (status-of $r) null
+let lconf = (decoded (html-of (null | do $handler (req GET "/w/card/delete"))))
+for s in [
+  "Card" "<code>card</code>" $card_dir "aa-01" $LOCAL_NOTE
+  "Also delete the template from BigCommerce" 'data-bind:also_store' 'data-show="$also_store"' $STORE_WARNING
+  'data-bind:confirm' 'data-attr:disabled="$confirm !== $expected"' '{"confirm":"","expected":"card","also_store":false}'
+  "@post('/w/card/delete')" 'id="confirm-error"' 'href="/w/card"' "Cancel" "Delete permanently"
+] {
+  assert ($lconf | str contains $s) $"local confirm page lacks ($s)"
+}
+assert not ($lconf | str contains "Store is live")
+# Store live: the store option carries the live warning too.
+$env.LILCOMMERCE_STORE_LIVE = "true"
+let lconf_live = (decoded (html-of (null | do $handler (req GET "/w/card/delete"))))
+assert ($lconf_live | str contains "Store is live")
+assert ($lconf_live | str contains "data-bind:confirm")
+# No uuid: no checkbox, no store warning, no also_store signal (even when live).
+let qconf = (decoded (html-of (null | do $handler (req GET "/w/qnote/delete"))))
+assert ($qconf | str contains "not pushed")
+assert ($qconf | str contains $LOCAL_NOTE)
+assert ($qconf | str contains '{"confirm":"","expected":"qnote"}')
+for s in ["also_store" $STORE_WARNING "Store is live" "Also delete the template"] {
+  assert not ($qconf | str contains $s) $"no-uuid confirm page has ($s)"
+}
+$env.LILCOMMERCE_STORE_LIVE = "false"
+# Unknown or malformed slugs: 404.
+mkdir ($wdir | path join .hid)
+{name: "Hidden"} | save ($wdir | path join .hid widget.json)
+for path in ["/w/nope/delete" "/w/..%2F/delete" "/w/.hid/delete" "/w/Card/delete" "/w/../delete"] {
+  let r = (null | do $handler (req GET $path) | metadata)
+  assert equal (status-of $r) 404 $"GET ($path) should be 404"
+}
+assert ((decoded (html-of (null | do $handler (req GET "/w/nope/delete")))) | str contains "Widget 'nope' not found in widgets/")
+# The widget page itself still renders (route order).
+assert ((decoded (html-of (null | do $handler (req GET "/w/card")))) | str contains "data-init=\"@get('/w/card/stream')\"")
+assert equal (deletes $bc_log) $before_deletes "GET deleted on the store"
+assert ($card_dir | path exists)
+
+# POST without an exact slug: inline error, nothing removed or deleted.
+for sig in [
+  {confirm: "Card"} {confirm: "card "} {confirm: " card"} {confirm: "CARD"} {} {confirm: 42} {confirm: null}
+  {confirm: "x", expected: "x"} {confirm: "Card", also_store: true}
+] {
+  let out = (local-post $handler card $sig)
+  assert ($out | str contains 'id="confirm-error"') $"($sig | to nuon): ($out)"
+  assert ($out | str contains $LOCAL_CONFIRM_ERROR) $"($sig | to nuon): ($out)"
+  assert not ($out | str contains "/?deleted")
+}
+assert ($card_dir | path exists)
+assert equal (deletes $bc_log) $before_deletes "mismatched local confirm deleted on the store"
+# Malformed slugs: 404 before anything runs; nothing outside widgets/<slug> goes.
+for slug in ["..%2F" ".hid" ".." "Card"] {
+  let r = ({confirm: $slug, also_store: true} | to json | do $handler (req POST $"/w/($slug)/delete") | metadata)
+  assert equal (status-of $r) 404 $"POST /w/($slug)/delete should be 404"
+}
+assert ($wdir | path join .hid | path exists)
+assert ($wdir | path exists)
+# A well-formed slug with no folder: error, nothing deleted.
+let out = (local-post $handler nope {confirm: "nope", also_store: true})
+assert ((decoded $out) | str contains "Widget 'nope' not found in widgets/") $out
+assert not ($out | str contains "/?deleted")
+assert equal (deletes $bc_log) $before_deletes "missing-folder POST deleted on the store"
+# Cross-origin: 403, folder kept.
+let r = ({confirm: "card", also_store: true} | to json | do $handler (req-h POST "/w/card/delete" {origin: "https://evil.example"}) | metadata)
+assert equal (status-of $r) 403
+assert ($card_dir | path exists)
+assert equal (deletes $bc_log) $before_deletes "cross-origin local delete deleted on the store"
+
+# also_store + store delete failing (500): folder kept, error shown.
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $del_tpls) $del_tpls --delete-status 500)
+let out = (local-post $handler card {confirm: "card", also_store: true})
+assert ($out | str contains 'id="confirm-error"') $out
+assert ($out | str contains (bc explain 500 delete)) $out
+assert not ($out | str contains "/?deleted")
+assert ($card_dir | path exists)
+assert equal (deletes $bc_log | last) "delete aa-01"
+
+# Exact slug, also_store false: folder gone, no store call, slug state reset.
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $del_tpls) $del_tpls)
+{autopush: false} | to json | do $handler (req POST "/w/card/autopush") | ignore
+null | .append pushed.card --meta {hash: "h", uuid: "aa-01"} --ttl "last:10" | ignore
+let before_deletes = (deletes $bc_log)
+let out = (local-post $handler card {confirm: "card", also_store: false})
+assert ($out | str contains "/?deleted=Card'") $out
+assert not ($card_dir | path exists)
+assert equal (deletes $bc_log) $before_deletes "also_store false deleted on the store"
+assert equal (.last settings.card).meta.autopush true
+assert equal ((.last pushed.card) | get --optional meta | default {}) {}
+assert ($wdir | path join qnote | path exists)
+# The index shows the notice, escaped.
+let deleted_index = (html-of (null | do $handler ((req GET "/") | upsert query {deleted: "<b>Card</b>"})))
+assert ($deleted_index | str contains "Deleted &lt;b&gt;Card&lt;/b&gt;.")
+assert not ($deleted_index | str contains "<b>Card")
+assert ((html-of (null | do $handler ((req GET "/") | upsert query {deleted: "Card"}))) | str contains "Deleted Card.")
+assert not ((html-of (null | do $handler (req GET "/"))) | str contains "Deleted ")
+# The vanished widget's page is now the missing page.
+let r = (null | do $handler (req GET "/w/card") | metadata)
+assert equal (status-of $r) 404
+
+# also_store must be boolean true: anything else leaves the store alone.
+for v in ["true" 1 null "yes"] {
+  recreate-card
+  let before_deletes = (deletes $bc_log)
+  let out = (local-post $handler card {confirm: "card", also_store: $v})
+  assert ($out | str contains "/?deleted=Card'") $"($v | to nuon): ($out)"
+  assert not ($card_dir | path exists)
+  assert equal (deletes $bc_log) $before_deletes $"also_store ($v | to nuon) deleted on the store"
+}
+
+# also_store true: the store delete runs first, while the folder still exists.
+let order_log = $"($dir)/order.log"
+$env.LILCOMMERCE_BC_CLIENT = (
+  bc-stub $bc_log (list-ok $del_tpls) $del_tpls
+  | merge {delete: {|uuid|
+    $"delete ($uuid) folder=($card_dir | path exists)\n" | save --append $order_log
+    {ok: true, status: 204, data: null, error: ""}
+  }}
+)
+recreate-card
+let out = (local-post $handler card {confirm: "card", also_store: true})
+assert ($out | str contains "/?deleted=Card'") $out
+assert not ($card_dir | path exists)
+assert equal (open --raw $order_log | lines) ["delete aa-01 folder=true"]
+
+# Store delete 404 (already gone): the folder is still removed.
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $del_tpls) $del_tpls --delete-status 404)
+recreate-card
+let out = (local-post $handler card {confirm: "card", also_store: true})
+assert ($out | str contains "/?deleted=Card'") $out
+assert not ($card_dir | path exists)
+assert equal (deletes $bc_log | last) "delete aa-01"
+
+# An invalid uuid in widget.json: no checkbox; also_store refused, folder kept.
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $del_tpls) $del_tpls)
+recreate-card
+widget set-uuid card "x'y"
+let bad_conf = (html-of (null | do $handler (req GET "/w/card/delete")))
+assert not ($bad_conf | str contains "also_store")
+let before_deletes = (deletes $bc_log)
+let out = (local-post $handler card {confirm: "card", also_store: true})
+assert ($out | str contains 'id="confirm-error"') $out
+assert not ($out | str contains "/?deleted")
+assert ($card_dir | path exists)
+assert equal (deletes $bc_log) $before_deletes "invalid uuid deleted on the store"
+
+# Another local widget using the same template: also_store refused, folder kept.
+widget set-uuid card aa-01
+assert equal (widget scaffold card-copy "Card copy").ok true
+widget set-uuid card-copy AA-01
+let out = (local-post $handler card {confirm: "card", also_store: true})
+assert ($out | str contains "widgets/card-copy also uses this template") $out
+assert ($card_dir | path exists)
+assert equal (deletes $bc_log) $before_deletes "shared uuid deleted on the store"
+# Without the store option the folder goes; card-copy is untouched.
+let out = (local-post $handler card {confirm: "card", also_store: false})
+assert ($out | str contains "/?deleted=Card'") $out
+assert not ($card_dir | path exists)
+assert ($wdir | path join card-copy | path exists)
+
+# A symlinked widget folder: refused before any store call; the target is untouched.
+let outside = ($dir | path join outside)
+mkdir $outside
+{name: "Linked", bigcommerce: {template_uuid: "aa-04"}} | save ($outside | path join widget.json)
+^ln -s $outside ($wdir | path join linked)
+let out = (local-post $handler linked {confirm: "linked", also_store: true})
+assert ($out | str contains 'id="confirm-error"') $out
+assert not ($out | str contains "/?deleted")
+assert ($outside | path join widget.json | path exists)
+assert equal (deletes $bc_log) $before_deletes "symlinked widget deleted on the store"
+rm ($wdir | path join linked)
+
+# No uuid with also_store true: the folder goes, no store call.
+let out = (local-post $handler qnote {confirm: "qnote", also_store: true})
+assert ($out | str contains "/?deleted=Q+Note'") $out
+assert not ($wdir | path join qnote | path exists)
+assert equal (deletes $bc_log) $before_deletes "no-uuid widget deleted on the store"
+assert ($wdir | path join .hid | path exists)
 hide-env LILCOMMERCE_BC_CLIENT
 
 rm -rf $dir

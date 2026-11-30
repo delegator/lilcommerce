@@ -1,7 +1,7 @@
 # Store administration for the builder: list BigCommerce custom widget
 # templates that no local widget manages, import one into widgets/<slug>, or
-# delete one from the store. Import only reads from BigCommerce; delete-store
-# is the only call here that writes there.
+# delete one from the store, or delete a local widget. Import only reads from
+# BigCommerce; delete-store and delete-local (with also_store) write there.
 
 use bc.nu
 use widget.nu
@@ -149,4 +149,41 @@ export def delete-store [uuid: string, confirm: string]: nothing -> record {
   if $d.ok { return {ok: true, error: null, name: $name, note: null} }
   if $d.status == 404 { return {ok: true, error: null, name: $name, note: "It was already gone."} }
   {ok: false, error: $d.error, name: $name, note: null}
+}
+
+const LOCAL_CONFIRM_MISMATCH = "Type the widget slug exactly to confirm."
+
+# Delete local widget `slug` (its folder in widgets/). `confirm` must equal the
+# slug exactly (no trim, case-sensitive). With `also_store` and a template
+# uuid in widget.json, the BigCommerce template is deleted first; any failure
+# there but 404 (already gone) keeps the folder. Then the per-slug store state
+# is reset so a future widget reusing the slug starts clean. {ok, error, name}.
+export def delete-local [slug: string, confirm: string, also_store: bool]: nothing -> record {
+  # Checked before any store call, so the store is never changed for a folder
+  # that cannot be removed (bad slug, missing, symlink).
+  let err = (widget removable $slug)
+  if $err != null { return {ok: false, error: $err, name: null} }
+  let w = (widget load $slug)
+  if not $w.ok { return {ok: false, error: $w.error, name: null} }
+  let meta = if ($w.meta | describe | str starts-with "record") { $w.meta } else { {} }
+  let name = ($meta | get --optional name | default $slug | into string)
+  if $confirm != $slug { return {ok: false, error: $LOCAL_CONFIRM_MISMATCH, name: $name} }
+  let uuid = ($meta | get --optional bigcommerce.template_uuid)
+  if $also_store and ($uuid | describe) == "string" {
+    if not (valid-uuid $uuid) {
+      return {ok: false, error: "widget.json has an invalid template uuid, so the store template cannot be deleted from here. Nothing was removed.", name: $name}
+    }
+    # Another local widget mapped to the same template would lose it too.
+    let others = (managed-by $uuid | where $it != $slug)
+    if ($others | is-not-empty) {
+      return {ok: false, error: $"widgets/($others | first) also uses this template. Delete the folder without the store option, or delete that widget first.", name: $name}
+    }
+    let d = (do (client).delete $uuid)
+    if not $d.ok and $d.status != 404 { return {ok: false, error: $d.error, name: $name} }
+  }
+  let r = (widget remove $slug)
+  if not $r.ok { return {ok: false, error: $r.error, name: $name} }
+  null | .append $"settings.($slug)" --meta {autopush: true} --ttl "last:10" | ignore
+  null | .append $"pushed.($slug)" --meta {} --ttl "last:10" | ignore
+  {ok: true, error: null, name: $name}
 }

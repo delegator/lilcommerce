@@ -9,7 +9,7 @@
 use http-nu/html *
 use http-nu/datastar *
 use live.nu [store-live]
-use admin.nu [signal-key error-id]
+use admin.nu [signal-key error-id valid-uuid]
 
 # Served by serve.nu from $env.LILCOMMERCE_PICO_CSS (Pico 2.1.1, fetched by Nix).
 const PICO_CSS = "/static/pico.min.css"
@@ -243,7 +243,7 @@ export def widget-row [w: record]: nothing -> record {
     (TD [(CODE $w.slug)])
     (TD (check-label ($w | get --optional status)))
     (TD (if ($uuid | describe) == "string" { "pushed" } else { "not pushed" }))
-    (TD [(A {href: $"/w/($w.slug)"} "Open")])
+    (TD [(A {href: $"/w/($w.slug)"} "Open") " " (A {href: $"/w/($w.slug)/delete"} "Delete")])
   ]
 }
 
@@ -269,9 +269,10 @@ def help-details [title: string, name: string]: nothing -> record {
   ]
 }
 
-# Index page body.
-export def index-page [widgets: list]: nothing -> record {
+# Index page body. deleted: from ?deleted= (after a local delete).
+export def index-page [widgets: list, deleted?: any]: nothing -> record {
   page "Widgets" [
+    (if $deleted != null { P {role: status} $"Deleted (text $deleted)." } else { [] })
     (single-dev-warning)
     (help-details "Getting started" getting-started)
     (SECTION [
@@ -377,15 +378,27 @@ export def import-page [result: record, deleted?: any, note?: any]: nothing -> r
 
 const STORE_WARNING = "This deletes the template from BigCommerce. Any placed widgets that use it on storefront pages may stop rendering. BigCommerce does not say where it is used. This cannot be undone."
 const LIVE_WARNING = " LILCOMMERCE_STORE_LIVE is set, so shoppers see any storefront page that breaks."
+const LOCAL_NOTE = "Deleting the folder removes local files; if they were committed you can restore them from git."
 
 # Inline error on a confirmation page (patched by its POST).
 export def confirm-error [message?: any]: nothing -> record {
   field-error confirm-error $message
 }
 
+# The store-delete warning, plus the live-store line when LILCOMMERCE_STORE_LIVE is set.
+def store-warning [attrs: record = {}]: nothing -> record {
+  ARTICLE ({class: [notice notice-failed], role: alert} | merge $attrs) [
+    (P $STORE_WARNING)
+    (if (store-live) { P [(STRONG "Store is live.") $LIVE_WARNING] } else { [] })
+  ]
+}
+
 # Typed-name confirmation page for a destructive delete.
 # kind "store": target {uuid, name, date_modified?, channel_id?, storefront_api_query?};
 #   the uuid must already be `admin valid-uuid` (it goes into the @post URL).
+# kind "local": target {slug, name, dir, template_uuid}; the slug must already
+#   be valid (it goes into the @post URL). The "also delete from BigCommerce"
+#   checkbox (signal also_store) is offered only for a valid template uuid.
 # The expected text reaches Datastar only through `to json` in data-signals;
 # the disabled expression compares signals, never the text itself.
 export def confirm-page [kind: string, target: record, error?: any]: nothing -> record {
@@ -404,7 +417,37 @@ export def confirm-page [kind: string, target: record, error?: any]: nothing -> 
           [Channel (text ($target | get --optional channel_id))]
         ]
         notes: (if ($q | describe) == "string" and $q != "" { [$QUERY_NOTE] } else { [] })
-        warning: $STORE_WARNING
+        warning: (store-warning)
+        signals: {}
+        options: []
+      }
+    }
+    "local" => {
+      let uuid = ($target | get --optional template_uuid)
+      let store_option = (valid-uuid $uuid)
+      {
+        title: "Delete widget"
+        expected: $target.slug
+        action: $"/w/($target.slug)/delete"
+        cancel: $"/w/($target.slug)"
+        details: [
+          [Name (text $target.name)]
+          [Slug (CODE $target.slug)]
+          [Folder (CODE (text $target.dir))]
+          [BigCommerce (if ($uuid | describe) == "string" { CODE $uuid } else { "not pushed" })]
+        ]
+        notes: [$LOCAL_NOTE]
+        warning: []
+        signals: (if $store_option { {also_store: false} } else { {} })
+        options: (if $store_option {
+          [
+            (LABEL [
+              (INPUT {type: checkbox, "data-bind:also_store": ""})
+              " Also delete the template from BigCommerce"
+            ])
+            (store-warning {"data-show": "$also_store", style: "display: none"})
+          ]
+        } else { [] })
       }
     }
     _ => { error make {msg: $"confirm-page: unknown kind ($kind)"} }
@@ -414,11 +457,9 @@ export def confirm-page [kind: string, target: record, error?: any]: nothing -> 
       (H1 $c.title)
       (TABLE [(TBODY ($c.details | each {|d| TR [(TH {scope: row} $d.0) (TD $d.1)] }))])
       ...($c.notes | each {|n| P [(SMALL $n)] })
-      (ARTICLE {class: [notice notice-failed], role: alert} [
-        (P $c.warning)
-        (if (store-live) { P [(STRONG "Store is live.") $LIVE_WARNING] } else { [] })
-      ])
-      (FORM {data-signals: ({confirm: "", expected: $c.expected} | to json --raw), "data-on:submit__prevent": $"@post\('($c.action)')"} [
+      $c.warning
+      (FORM {data-signals: ({confirm: "", expected: $c.expected} | merge $c.signals | to json --raw), "data-on:submit__prevent": $"@post\('($c.action)')"} [
+        ...$c.options
         (LABEL [
           "Type " (CODE $c.expected) " to confirm"
           (INPUT {type: text, autocomplete: off, spellcheck: "false", "data-bind:confirm": "", aria-describedby: confirm-error})

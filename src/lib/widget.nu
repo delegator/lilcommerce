@@ -185,19 +185,26 @@ export def "import" [slug: string, tpl: record]: nothing -> record {
   }
 }
 
-# Delete widgets/<slug>; never touches anything outside the widgets dir.
-export def "remove" [slug: string]: nothing -> record {
+# null when `remove` would delete widgets/<slug>, else the reason it refuses.
+export def "removable" [slug: string]: nothing -> any {
   let root = (widgets-dir)
-  if $root == "" { return {ok: false, error: "LILCOMMERCE_WIDGETS_DIR is not set"} }
+  if $root == "" { return "LILCOMMERCE_WIDGETS_DIR is not set" }
   if ($slug | str length) > 40 or ($slug | parse --regex '^[a-z0-9]+(-[a-z0-9]+)*$' | is-empty) {
-    return {ok: false, error: $"Invalid widget name '($slug)'."}
+    return $"Invalid widget name '($slug)'."
   }
   let dir = ($root | path join $slug)
   if ($dir | path type) != "dir" or (ls --long --directory $dir | first | get type) == "symlink" {
-    return {ok: false, error: $"Widget '($slug)' not found in widgets/"}
+    return $"Widget '($slug)' not found in widgets/"
   }
+  null
+}
+
+# Delete widgets/<slug>; never touches anything outside the widgets dir.
+export def "remove" [slug: string]: nothing -> record {
+  let err = (removable $slug)
+  if $err != null { return {ok: false, error: $err} }
   try {
-    rm --recursive $dir
+    rm --recursive (widgets-dir | path join $slug)
     {ok: true, error: null}
   } catch {|e|
     {ok: false, error: $e.msg}
