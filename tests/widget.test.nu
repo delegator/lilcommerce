@@ -67,6 +67,8 @@ assert equal (widget schema-defaults "nope") {}
 let nested = (widget schema-defaults [{type: array, id: outer, defaultCount: 2, schema: [{type: array, id: inner, defaultCount: 1, schema: [{type: hidden, settings: [{id: k, default: "v"}]}]}]}])
 assert equal $nested {outer: [{inner: [{k: "v"}]}, {inner: [{k: "v"}]}]}
 assert equal (widget schema-defaults [{type: array, id: a, schema: []}]) {a: []}
+assert equal (widget schema-defaults [{type: array, id: a, defaultCount: -3, schema: []}]) {a: []}
+assert equal ((widget schema-defaults [{type: array, id: a, defaultCount: 1000, schema: []}]).a | length) 100
 
 # slugify
 assert equal (widget slugify "Hero Banner!" "abc") "hero-banner"

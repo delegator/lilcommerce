@@ -124,7 +124,7 @@ export def "schema-defaults" [schema: any]: nothing -> record {
       setting-defaults ($e | get --optional settings)
     } else if $t == "array" and (($e | get --optional id | describe) == "string") {
       let n = ($e | get --optional defaultCount | default 0)
-      let n = if ($n | describe) == "int" { $n } else { 0 }
+      let n = if ($n | describe) == "int" { [([$n 0] | math max) 100] | math min } else { 0 }
       let item = (schema-defaults ($e | get --optional schema))
       {($e.id): (0..<$n | each { $item })}
     } else { {} }

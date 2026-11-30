@@ -54,7 +54,7 @@ Auto-push on/off and the last-pushed hash are kept in `.data/lilcommerce/` in yo
 If the store already has custom widget templates, open **Import from store** on the index page. It lists the custom templates that no widget in `widgets/` manages. Check the slug (pre-filled from the name; you can change it) and click **Import**. The builder writes `widgets/<slug>/` with `template.html`, `schema.json`, a `config.json` seeded from the schema defaults, and a `widget.json` holding the existing template uuid, so later pushes update that template in place.
 
 - Imported widgets start with **Auto-push** off, and the import counts as the last push, so nothing is sent to the store until you change the widget and push.
-- If a template has a Storefront GraphQL query, it is kept in `widget.json` as `bigcommerce.storefront_api_query` and sent on every push. Edit it there by hand if you need to change it. The local preview does not have the data the query returns.
+- If a template has a Storefront GraphQL query, it is kept in `widget.json` as `bigcommerce.storefront_api_query` and sent on every push. Edit it there by hand if you need to change it. The local preview does not have the data the query returns. Removing `storefront_api_query` from `widget.json` does not clear it on the store: LilCommerce only sends a non-empty query.
 - A template already managed by a local widget is not listed. If the store has several channels, the list shows each template's channel.
 
 ## Deleting widgets

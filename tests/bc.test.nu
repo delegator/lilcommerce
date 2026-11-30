@@ -65,4 +65,9 @@ assert equal (bc explain 404 "get") "BigCommerce has no template with this uuid 
 assert equal (bc explain 422 "create") "BigCommerce rejected the request: a field is missing or invalid. See details."
 assert equal (bc explain 0 "get") "Could not reach BigCommerce (network error or timeout)."
 assert equal (bc explain 409 "get") "BigCommerce returned HTTP 409."
+let str_body = (bc collect-pages {|p| {ok: true, status: 200, error: "", data: "<html>oops</html>"} } 250)
+assert equal $str_body.ok false
+assert equal $str_body.status 200
+assert equal $str_body.data null
+assert ($str_body.error | str contains "unexpected response")
 print "bc.test.nu: ok"

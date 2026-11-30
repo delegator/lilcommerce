@@ -134,6 +134,9 @@ export def collect-pages [fetch: closure, limit: int]: nothing -> record {
   while true {
     let r = (do $fetch $page)
     if not $r.ok { return $r }
+    if not ($r.data | describe | str starts-with "record") {
+      return (result false $r.status null "BigCommerce returned an unexpected response (not a JSON object).")
+    }
     let batch = ($r.data | get --optional data | default [])
     $items = ($items ++ $batch)
     let total_pages = ($r.data | get --optional meta.pagination.total_pages | default 1)
