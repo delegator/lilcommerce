@@ -55,7 +55,7 @@ def error-text [body: any, status: int, op: string]: nothing -> string {
   if ($parts | is-empty) { $ex } else { $parts | str join " " }
 }
 
-export def request [method: string, path: string, op: string, body?: any]: nothing -> record {
+export def request [method: string, path: string, op: string, body?: any, --raw-body]: nothing -> record {
   let hash = ($env | get --optional BC_STORE_HASH | default "")
   let token = ($env | get --optional BC_ACCESS_TOKEN | default "")
   if $hash == "" or $token == "" {
@@ -84,27 +84,28 @@ export def request [method: string, path: string, op: string, body?: any]: nothi
     try { $raw | from json } catch { $raw }
   } else { $raw }
   if $status >= 200 and $status < 300 {
-    let data = if ($parsed | describe | str starts-with "record") and ($parsed | get --optional data) != null { $parsed.data } else { $parsed }
+    let data = if $raw_body { $parsed } else if ($parsed | describe | str starts-with "record") and ($parsed | get --optional data) != null { $parsed.data } else { $parsed }
     result true $status $data ""
   } else {
     result false $status null (error-text $parsed $status $op)
   }
 }
 
-def put-body [name?: string, template?: string, schema?: list]: nothing -> record {
+def put-body [name?: string, template?: string, schema?: list, query?: string]: nothing -> record {
   mut b = {}
   if $name != null { $b = ($b | insert name $name) }
   if $template != null { $b = ($b | insert template $template) }
   if $schema != null { $b = ($b | insert schema $schema) }
+  if $query != null { $b = ($b | insert storefront_api_query $query) }
   $b
 }
 
-export def "template create" [--name: string, --template: string, --schema: list]: nothing -> record {
-  request POST "/widget-templates" "create" (put-body $name $template $schema)
+export def "template create" [--name: string, --template: string, --schema: list, --query: string]: nothing -> record {
+  request POST "/widget-templates" "create" (put-body $name $template $schema $query)
 }
 
-export def "template update" [uuid: string, --name: string, --template: string, --schema: list, --new-version]: nothing -> record {
-  mut b = (put-body $name $template $schema)
+export def "template update" [uuid: string, --name: string, --template: string, --schema: list, --query: string, --new-version]: nothing -> record {
+  mut b = (put-body $name $template $schema $query)
   if $new_version { $b = ($b | insert create_new_version true) }
   request PUT $"/widget-templates/($uuid)" "update" $b
 }
@@ -122,5 +123,33 @@ export def "template preview" [uuid: string, config: record]: nothing -> record 
   if $r.ok {
     let html = if ($r.data | describe | str starts-with "record") { $r.data | get --optional html | default "" } else { $r.data | into string }
     $r | update data (strip-wrapper $html)
+  } else { $r }
+}
+
+# Page through a list endpoint. `fetch` gets a page number and returns a
+# `request --raw-body` result; stops on a short page, the last page, or 100 pages.
+export def collect-pages [fetch: closure, limit: int]: nothing -> record {
+  mut items = []
+  mut page = 1
+  while true {
+    let r = (do $fetch $page)
+    if not $r.ok { return $r }
+    let batch = ($r.data | get --optional data | default [])
+    $items = ($items ++ $batch)
+    let total_pages = ($r.data | get --optional meta.pagination.total_pages | default 1)
+    if ($batch | length) < $limit or $page >= $total_pages or $page >= 100 {
+      return (result true $r.status $items "")
+    }
+    $page += 1
+  }
+  result false 0 null "unreachable"
+}
+
+export def "template list" []: nothing -> record {
+  let r = (collect-pages {|page|
+    request GET $"/widget-templates?widget_template_kind=custom&limit=250&page=($page)" "list" --raw-body
+  } 250)
+  if $r.ok {
+    $r | update data ($r.data | where {|t| ($t | get --optional kind) == "custom" })
   } else { $r }
 }

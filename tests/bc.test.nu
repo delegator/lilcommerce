@@ -11,6 +11,44 @@ assert equal $r.ok false
 assert equal $r.status 0
 assert ($r.error | str contains "BC_STORE_HASH")
 
+# collect-pages: fake fetch closures; any call beyond the expected pages returns status 999
+def page-result [items: list, page: int, total_pages: int]: nothing -> record {
+  {ok: true, status: 200, error: "", data: {data: $items, meta: {pagination: {total: 0, count: ($items | length), per_page: 250, current_page: $page, total_pages: $total_pages}}}}
+}
+let two = (bc collect-pages {|p|
+  match $p {
+    1 => (page-result (1..250 | each {|i| {id: $i}}) 1 2)
+    2 => (page-result (1..3 | each {|i| {id: $i}}) 2 2)
+    _ => {ok: false, status: 999, data: null, error: "unexpected page"}
+  }
+} 250)
+assert equal $two.ok true
+assert equal ($two.data | length) 253
+
+let bad = (bc collect-pages {|p|
+  match $p {
+    1 => (page-result (1..250 | each {|i| {id: $i}}) 1 3)
+    _ => {ok: false, status: 401, data: null, error: "nope"}
+  }
+} 250)
+assert equal $bad.ok false
+assert equal $bad.status 401
+
+let one = (bc collect-pages {|p|
+  match $p {
+    1 => (page-result (1..250 | each {|i| {id: $i}}) 1 1)
+    _ => {ok: false, status: 999, data: null, error: "unexpected page"}
+  }
+} 250)
+assert equal $one.ok true
+assert equal ($one.data | length) 250
+
+hide-env --ignore-errors BC_STORE_HASH
+let l = (bc template list)
+assert equal $l.ok false
+assert equal $l.status 0
+assert ($l.error | str contains "BC_STORE_HASH")
+
 assert equal (bc explain 502 "preview") "BigCommerce could not render this template, usually a Handlebars error the local check missed."
 assert equal (bc explain 502 "get") "BigCommerce had a server error. Try again; if it persists, check status.bigcommerce.com."
 assert equal (bc explain 401 "get") "BigCommerce rejected the API token. Check BC_ACCESS_TOKEN (needs Content: modify)."
