@@ -370,6 +370,137 @@ let forced = (stream run-patches card push --client $stub)
 assert equal (push-patches $forced | length) 1
 assert equal (open --raw $stub_log | lines | last 2) [update preview]
 
+# --- Import from store: GET /import, POST /import/:uuid ---
+use bc.nu
+use pipeline.nu *
+widget set-uuid card u-card
+const HERO_QUERY = "query { site { settings { storeName } } }"
+const HERO_SCHEMA = [{type: tab, label: "Content", sections: [{label: "Text", settings: [{type: text, id: title, label: "Title", default: "Hi"}]}]}]
+def tpl [uuid: string, name: string, extra: record = {}] {
+  {uuid: $uuid, name: $name, kind: custom, channel_id: 1, date_modified: "2026-10-02T14:11:00+00:00",
+   template: $"<p>($name)</p>", schema: [], storefront_api_query: ""} | merge $extra
+}
+let store_tpls = [
+  (tpl u-card card)
+  (tpl u-hero Hero {storefront_api_query: $HERO_QUERY, template: "<h1>{{title}}</h1>", schema: $HERO_SCHEMA})
+  (tpl u-b1 Banner)
+  (tpl u-b2 Banner)
+  (tpl u-pp "PP banner" {kind: "pp-homepage-fullbanner"})
+]
+let bc_log = $"($dir)/bc.log"
+# BigCommerce client seam: every call is logged; `list` returns `$list`.
+def bc-stub [log: string, list: record, tpls: list] {
+  {
+    list: {|| "list\n" | save --append $log; $list }
+    get: {|uuid|
+      $"get ($uuid)\n" | save --append $log
+      let t = ($tpls | where uuid == $uuid)
+      if ($t | is-empty) {
+        {ok: false, status: 404, data: null, error: (bc explain 404 get)}
+      } else {
+        {ok: true, status: 200, data: ($t | first), error: ""}
+      }
+    }
+    delete: {|uuid| $"delete ($uuid)\n" | save --append $log; {ok: true, status: 204, data: null, error: ""} }
+  }
+}
+def list-ok [tpls: list] { {ok: true, status: 200, data: $tpls, error: ""} }
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $store_tpls) $store_tpls)
+
+let imp = (decoded (html-of (null | do $handler (req GET "/import"))))
+assert ($imp | str contains "Hero")
+assert equal ($imp | parse --regex '<td>(?<n>Banner)</td>' | length) 2 "two Banner rows"
+assert not ($imp | str contains "u-card")
+assert not ($imp | str contains "u-pp")
+assert not ($imp | str contains "PP banner")
+assert ($imp | str contains '{"slug_ub1":"banner"}')
+assert ($imp | str contains '{"slug_ub2":"banner-2"}')
+assert ($imp | str contains '{"slug_uhero":"hero"}')
+assert ($imp | str contains "data-bind:slug_uhero")
+assert ($imp | str contains 'id="import-error-uhero"')
+assert ($imp | str contains "@post('/import/u-hero')")
+assert ($imp | str contains 'href="/import/u-hero/delete"')
+assert equal ($imp | split row "Uses a Storefront GraphQL query. LilCommerce keeps it and sends it on every push, but the local preview won't have its data." | length) 2 "query note once"
+assert ($imp | str contains "4 custom templates on the store; 1 already managed (card).")
+assert not ($imp | str contains "Channel")
+assert ($imp | str contains "One developer at a time")
+# Banner (u-b1) sorts before Hero.
+assert (($imp | str index-of "u-b1") < ($imp | str index-of "u-hero"))
+# The index links here.
+let index = (html-of (null | do $handler (req GET "/")))
+assert ($index | str contains 'href="/import"')
+assert ($index | str contains "Import from store")
+
+# A second channel brings the Channel column.
+let multi = ($store_tpls | append (tpl u-ch2 "Other channel" {channel_id: 2}))
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $multi) $multi)
+assert ((html-of (null | do $handler (req GET "/import"))) | str contains "Channel")
+
+# Error state: the bc error text, no table.
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log {ok: false, status: 401, data: null, error: (bc explain 401 list)} $store_tpls)
+let err_page = (decoded (html-of (null | do $handler (req GET "/import"))))
+assert ($err_page | str contains (bc explain 401 list))
+assert not ($err_page | str contains "<table")
+
+# Empty states.
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok []) [])
+let empty = (decoded (html-of (null | do $handler (req GET "/import"))))
+assert ($empty | str contains "The store has no custom widget templates.")
+assert not ($empty | str contains "<table")
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok [(tpl u-card card)]) [])
+let all_managed = (decoded (html-of (null | do $handler (req GET "/import"))))
+assert ($all_managed | str contains "Every custom widget template on the store is already in widgets/.")
+assert not ($all_managed | str contains "<table")
+
+# ?deleted= is shown, escaped.
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $store_tpls) $store_tpls)
+let del_page = (html-of (null | do $handler ((req GET "/import") | upsert query {deleted: "<b>Old</b>"})))
+assert ($del_page | str contains "Deleted &lt;b&gt;Old&lt;/b&gt;.")
+
+# POST imports: folder, settings off, pushed hash matching the pipeline.
+let res = ({slug_uhero: "hero"} | to json | do $handler (req POST "/import/u-hero") | str join)
+assert ($res | str contains "/w/hero") $res
+let hero_meta = (open ($env.LILCOMMERCE_WIDGETS_DIR | path join hero widget.json))
+assert equal $hero_meta.bigcommerce.template_uuid u-hero
+assert equal $hero_meta.bigcommerce.storefront_api_query $HERO_QUERY
+assert equal (.last settings.hero).meta.autopush false
+let pushed_hero = (.last pushed.hero).meta
+assert equal $pushed_hero.uuid u-hero
+let files_hash = (payload-hash $hero_meta.name (open --raw ($env.LILCOMMERCE_WIDGETS_DIR | path join hero template.html))
+  (open --raw ($env.LILCOMMERCE_WIDGETS_DIR | path join hero schema.json) | from json) $hero_meta.bigcommerce.storefront_api_query)
+assert equal $pushed_hero.hash $files_hash
+let hero_run = (pipeline run hero --mode auto --autopush=true --last-hash $pushed_hero.hash --last-uuid u-hero --client $stub)
+assert equal ($hero_run | where kind == push | length) 0 "imported widget re-pushed"
+assert not ($hero_run | where kind == bc | first | get stale)
+
+# Same uuid again (now managed): refused, nothing written.
+let again = ({slug_uhero: "hero-again"} | to json | do $handler (req POST "/import/u-hero") | str join)
+assert ($again | str contains 'id="import-error-uhero"')
+assert ($again | str contains "Already imported as hero.")
+assert not ($again | str contains "/w/hero-again")
+assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join hero-again | path exists)
+
+# Bad slug: valid-slug's message on the row; no folder.
+let bad = ({slug_ub1: "Bad Slug"} | to json | do $handler (req POST "/import/u-b1") | str join)
+assert ($bad | str contains 'id="import-error-ub1"')
+assert ($bad | str contains "Use lowercase letters, digits and single hyphens only")
+assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join "Bad Slug" | path exists)
+
+# Template gone from the store: the bc error on the row.
+let gone = ({slug_ugone: "gone"} | to json | do $handler (req POST "/import/u-gone") | str join)
+assert ($gone | str contains 'id="import-error-ugone"')
+assert ($gone | str contains (bc explain 404 get))
+assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join gone | path exists)
+
+# Cross-origin import is refused before anything runs.
+let r = ({slug_ub2: "banner"} | to json | do $handler (req-h POST "/import/u-b2" {origin: "https://evil.example"}) | metadata)
+assert equal (status-of $r) 403
+assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join banner | path exists)
+
+# Import never deletes (or writes) on the store.
+assert not (open --raw $bc_log | lines | any {|l| $l | str starts-with "delete" })
+hide-env LILCOMMERCE_BC_CLIENT
+
 rm -rf $dir
 # --- Pico is served locally from LILCOMMERCE_PICO_CSS (no CDN at runtime) ---
 let pico_file = (mktemp -d | path join "pico-test.min.css")

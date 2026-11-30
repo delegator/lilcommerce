@@ -5,7 +5,9 @@
 #   GET  /                    index: widgets, single-developer warning, New widget form
 #   POST /new                 signals {slug, name} -> scaffold + redirect, or inline errors (SSE)
 #   GET  /w/:slug             widget page (404 page when the folder is missing)
-#   GET  /help/:page          help/<page>.md rendered (placeholder until written); page =~ ^[a-z-]+$
+#   GET  /import              store templates no widget manages (?deleted=<name> notice)
+#   POST /import/:uuid        signals {slug_<uuid w/o dashes>} -> import + redirect, or row error (SSE)
+#   GET  /help/:page         help/<page>.md rendered (placeholder until written); page =~ ^[a-z-]+$
 #   POST /_changed            {path}            file watcher -> changed.<slug>   204
 #   POST /w/:slug/autopush    signals {autopush} -> settings.<slug>              204
 #   POST /w/:slug/push        -> changed.<slug> {path: null, mode: push}         204
@@ -22,6 +24,7 @@ use http-nu/datastar *
 use stream.nu *
 use views.nu *
 use widget.nu
+use admin.nu
 
 const STATIC_DIR = (path self static)
 const HELP_DIR = (path self help)
@@ -60,6 +63,18 @@ def new-widget [body: string, req: record]: nothing -> any {
   let r = (widget scaffold $slug $name)
   if not $r.ok {
     return (new-form-errors $r.error null | each {|e| $e.__html | to datastar-patch-elements } | to sse)
+  }
+  [($"/w/($slug)" | to datastar-redirect)] | to sse
+}
+
+# Import store template `uuid` into the slug from its row's signal.
+def import-template [uuid: string, body: string, req: record]: nothing -> any {
+  let signals = ($body | from datastar-signals $req)
+  let slug = ($signals | get --optional (admin signal-key $uuid) | default "" | into string | str trim)
+  let err = (widget valid-slug $slug)
+  let r = if $err == null { admin import-one $uuid $slug } else { {ok: false, error: $err} }
+  if not $r.ok {
+    return ([((import-error $uuid $r.error).__html | to datastar-patch-elements)] | to sse)
   }
   [($"/w/($slug)" | to datastar-redirect)] | to sse
 }
@@ -125,6 +140,12 @@ def pico []: nothing -> any {
     (route {method: GET path: "/"} {|req ctx| index })
 
     (route {method: POST path: "/new"} {|req ctx| new-widget $in $req })
+
+    (route {method: GET path: "/import"} {|req ctx|
+      import-page (admin unmanaged) ($req | get --optional query.deleted)
+    })
+
+    (route {method: POST path-matches: "/import/:uuid"} {|req ctx| import-template $ctx.uuid $in $req })
 
     (route {method: GET path-matches: "/help/:page"} {|req ctx| help $ctx.page })
 
