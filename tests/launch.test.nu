@@ -76,6 +76,25 @@ do {
   assert equal $s.data_dir $"($tmp)/p/.data/lilcommerce"
 }
 
+# --- settings: an explicit --project ignores env widgets/data dirs (ruling) ----
+do {
+  clear-env
+  $env.PRJ_DATA_DIR = "/env/data"
+  $env.LILCOMMERCE_WIDGETS_DIR = "/env/widgets"
+  let p = $"($tmp)/q"
+  let s = (launch settings --project $p)
+  assert equal $s.widgets_dir $"($p)/widgets"
+  assert equal $s.data_dir $"($p)/.data/lilcommerce"
+  # Explicit dir flags still win over the --project defaults.
+  let f = (launch settings --project $p --widgets-dir /flag/w --data-dir /flag/d)
+  assert equal $f.widgets_dir "/flag/w"
+  assert equal $f.data_dir "/flag/d"
+  # Without --project the env still applies.
+  let e = (launch settings)
+  assert equal $e.widgets_dir "/env/widgets"
+  assert equal $e.data_dir "/env/data/lilcommerce"
+}
+
 # --- settings: PRJ_ROOT set, cwd is a subdirectory (Review Focus 5) ----------
 do {
   clear-env
@@ -181,18 +200,28 @@ do {
   assert equal ($store | path expand) ($"($long)/store" | path expand)
   # Idempotent.
   assert equal (launch store-dir $long) $store
+
+  # A real directory squatting on the link path is an error naming it.
+  let long2 = ($tmp | path join ("" | fill --width 120 --character y) .data lilcommerce)
+  let squat = ($tmp | path join $"lc-($long2 | hash sha256 | str substring 0..11)")
+  mkdir $squat
+  let msg = (try { launch store-dir $long2; null } catch {|err| $err.msg })
+  assert ($msg != null and ($msg | str contains $squat)) $"error: ($msg)"
+  assert (($squat | path type) == dir) "the squatting directory is left alone"
 }
 
 # --- supervision: a dying child stops the other, exit non-zero naming it -----
-def launcher-run [dir: string, watch_cmd: string, serve_cmd: string]: nothing -> record {
+def launcher-run [dir: string, watch_cmd: string, serve_cmd: string, extra: list<string> = []]: nothing -> record {
   let t0 = (date now)
   let r = (
     with-env {LILCOMMERCE_WATCH_CMD: $watch_cmd, LILCOMMERCE_SERVE_CMD: $serve_cmd} {
-      ^timeout 20 nu -n $LAUNCHER --project $dir --port 4999 | complete
+      ^timeout 20 nu -n $LAUNCHER --project $dir --port (port) ...$extra | complete
     }
   )
   $r | insert elapsed ((date now) - $t0)
 }
+
+hide-env --ignore-errors LILCOMMERCE_BASH
 
 def alive [pid_file: string]: nothing -> bool {
   let pid = (open --raw $pid_file | str trim | into int)
@@ -224,6 +253,70 @@ do {
   assert ($out | str contains "server exited") $"output: ($out)"
   sleep 300ms
   assert (not (alive $pidf)) "watcher child should be stopped"
+}
+
+# --- children get the resolved settings as env ------------------------------
+do {
+  let dir = ($tmp | path join envs)
+  mkdir $dir
+  let show = "print ({port: $env.LILCOMMERCE_PORT, widgets: $env.LILCOMMERCE_WIDGETS_DIR, live: $env.LILCOMMERCE_STORE_LIVE, css: $env.LILCOMMERCE_PREVIEW_CSS, src: $env.LILCOMMERCE_SRC} | to json --raw); sleep 30sec"
+  let r = (launcher-run $dir $show "sleep 2sec; exit 3" [--widgets-dir $"($dir)/w" --store-live --preview-css a.css --preview-css b.css])
+  let line = ($r.stdout | lines | where ($it | str starts-with "{") | get --optional 0)
+  assert ($line != null) $"no env line in: ($r.stdout)($r.stderr)"
+  let e = ($line | from json)
+  assert (($e.port | into int) > 0)
+  assert equal $e.widgets $"($dir)/w"
+  assert equal $e.live "true"
+  assert equal $e.css "a.css b.css"
+  assert equal ($e.src | path expand) ($LAUNCHER | path dirname | path expand)
+}
+
+# --- LILCOMMERCE_BASH picks the supervisor's bash ------------------------------
+do {
+  let dir = ($tmp | path join fakebash)
+  mkdir $dir
+  let fake = ($dir | path join fake-bash)
+  "#!/bin/sh\necho \"fake-bash ran $1\"\n" | save $fake
+  chmod +x $fake
+  let r = (with-env {LILCOMMERCE_BASH: $fake} { launcher-run $dir "sleep 30sec" "sleep 30sec" })
+  assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+  assert ($r.stdout | str contains "fake-bash ran") $"output: ($r.stdout)"
+  assert ($r.stdout | str contains "supervise.sh") $"output: ($r.stdout)"
+}
+
+# --- supervise.sh: an old bash is refused with a clear message (dev only:
+# needs a bash < 5.1 at /bin/bash, as on macOS) ---------------------------------
+do {
+  let old = if ("/bin/bash" | path exists) {
+    let v = (^/bin/bash -c 'echo $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))' | complete)
+    $v.exit_code == 0 and (($v.stdout | str trim | into int) < 501)
+  } else { false }
+  if $old {
+    let dir = ($tmp | path join oldbash)
+    mkdir $dir
+    let r = (with-env {LILCOMMERCE_BASH: "/bin/bash"} { launcher-run $dir "sleep 30sec" "sleep 30sec" })
+    assert equal $r.exit_code 1
+    assert ($r.stderr | str contains "lilcommerce: needs bash >= 5.1 (got 3.") $"stderr: ($r.stderr)"
+    assert ($r.stderr | str contains "set LILCOMMERCE_BASH") $"stderr: ($r.stderr)"
+  } else {
+    print "skip: no bash < 5.1 at /bin/bash"
+  }
+}
+
+# --- supervise.sh: a child ignoring TERM is killed after the grace period -----
+do {
+  let dir = ($tmp | path join stubborn)
+  mkdir $dir
+  let pidf = ($dir | path join stubborn.pid)
+  let sup = ($LAUNCHER | path dirname | path join supervise.sh)
+  let t0 = (date now)
+  let r = (^timeout 30 bash $sup 3 sh -c 'sleep 1; exit 1' sh -c $"trap '' TERM; echo $$ > ($pidf); exec sleep 60" | complete)
+  let took = ((date now) - $t0)
+  assert equal $r.exit_code 1 $"($r.stdout)($r.stderr)"
+  assert ($r.stderr | str contains "watcher exited") $r.stderr
+  assert ($took < 12sec) $"took ($took)"
+  sleep 300ms
+  assert (not (alive $pidf)) "stubborn server should be killed"
 }
 
 # --- help ----------------------------------------------------------------------

@@ -6,6 +6,8 @@
 # Source files are found via LILCOMMERCE_SRC (set by the package wrapper),
 # else this file's directory. Test seams: LILCOMMERCE_WATCH_CMD and
 # LILCOMMERCE_SERVE_CMD replace the children with a `nu -c <cmd>` script.
+# The supervisor needs bash >= 5.1: LILCOMMERCE_BASH (set by the package
+# wrapper to Nix bash), else `bash` from PATH.
 
 use lib/launch.nu
 
@@ -77,7 +79,8 @@ def --wrapped main [...args: string] {
   print $"  project ($s.project)\n  widgets ($s.widgets_dir)\n  state   ($s.data_dir) \(port ($p.source)\)\n"
 
   # Hand over to the supervisor (see supervise.sh for why it is not Nushell).
-  exec bash ($src | path join supervise.sh) ($watch | length) ...$watch ...$serve
+  let bash = ($env | get --optional LILCOMMERCE_BASH | default "" | if $in == "" { "bash" } else { $in })
+  exec $bash ($src | path join supervise.sh) ($watch | length) ...$watch ...$serve
 }
 
 # Run the live BigCommerce test against this project's credentials.

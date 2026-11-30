@@ -2,26 +2,50 @@
 # usage: bash supervise.sh <n> <watcher argv: n words> <server argv...>
 #
 # Runs the server and the watcher together. If either exits, the other is
-# stopped and this exits 1 naming it. SIGINT/SIGTERM (Ctrl-C) stop both and
-# exit 0. Kept in bash because a Nushell script cannot recover from Ctrl-C:
-# once interrupted, every later block fails with "Operation interrupted".
+# stopped and this exits 1 naming it. SIGINT/SIGTERM/SIGHUP (Ctrl-C) stop both
+# and exit 0. Stopping sends TERM, waits up to 5s, then KILLs survivors.
+# Kept in bash because a Nushell script cannot recover from Ctrl-C: once
+# interrupted, every later block fails with "Operation interrupted".
+
+# Version guard first, in syntax bash 3.2 (macOS /bin/bash) can parse.
+if [ "${BASH_VERSINFO[0]}" -lt 5 ] || { [ "${BASH_VERSINFO[0]}" -eq 5 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; }; then
+  echo "lilcommerce: needs bash >= 5.1 (got $BASH_VERSION); set LILCOMMERCE_BASH" >&2
+  exit 1
+fi
+
 set -u
 n=$1
 shift
 watcher=("${@:1:$n}")
 server=("${@:$((n + 1))}")
 
+server_pid=""
+watcher_pid=""
+
+stop() {
+  local pids=() p i
+  for p in $server_pid $watcher_pid; do
+    kill -0 "$p" 2>/dev/null && pids+=("$p")
+  done
+  [ ${#pids[@]} -eq 0 ] && return
+  kill -TERM "${pids[@]}" 2>/dev/null
+  for i in $(seq 1 50); do
+    local alive=0
+    for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && alive=1; done
+    [ "$alive" -eq 0 ] && break
+    sleep 0.1
+  done
+  kill -KILL "${pids[@]}" 2>/dev/null
+  wait "${pids[@]}" 2>/dev/null
+}
+
+# Installed before the children start, so an early Ctrl-C still stops both.
+trap 'stop; echo "lilcommerce: stopped" >&2; exit 0' INT TERM HUP
+
 "${server[@]}" &
 server_pid=$!
 "${watcher[@]}" &
 watcher_pid=$!
-
-stop() {
-  kill -TERM "$server_pid" "$watcher_pid" 2>/dev/null
-  wait "$server_pid" "$watcher_pid" 2>/dev/null
-}
-
-trap 'stop; echo "lilcommerce: stopped" >&2; exit 0' INT TERM HUP
 
 done_pid=""
 wait -n -p done_pid "$server_pid" "$watcher_pid"

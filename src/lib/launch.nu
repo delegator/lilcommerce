@@ -29,7 +29,9 @@ def to-port [v: string, what: string]: nothing -> int {
   $n
 }
 
-# Resolve settings: flag > environment variable > default.
+# Resolve settings: flag > environment variable > default. An explicit
+# --project means "this project": its widgets/data defaults then ignore
+# LILCOMMERCE_WIDGETS_DIR and PRJ_DATA_DIR (explicit dir flags still win).
 export def settings [
   --project: string        # project root (env PRJ_ROOT, default: current directory)
   --widgets-dir: string    # widgets folder (env LILCOMMERCE_WIDGETS_DIR, default: <project>/widgets)
@@ -38,9 +40,11 @@ export def settings [
   --store-live             # mark the store live (env LILCOMMERCE_STORE_LIVE)
   --preview-css: list<string> # preview stylesheet URLs (env LILCOMMERCE_PREVIEW_CSS, space-separated)
 ]: nothing -> record {
+  let project_flag = ($project != null)
   let project = ($project | default (env-str PRJ_ROOT) | default $env.PWD | path expand)
-  let widgets_dir = ($widgets_dir | default (env-str LILCOMMERCE_WIDGETS_DIR) | default ($project | path join widgets) | path expand)
-  let prj_data = (env-str PRJ_DATA_DIR)
+  let env_widgets = if $project_flag { null } else { env-str LILCOMMERCE_WIDGETS_DIR }
+  let widgets_dir = ($widgets_dir | default $env_widgets | default ($project | path join widgets) | path expand)
+  let prj_data = if $project_flag { null } else { env-str PRJ_DATA_DIR }
   let data_dir = (
     $data_dir
     | default (if $prj_data != null { $prj_data | path join lilcommerce })
@@ -113,9 +117,12 @@ export def store-dir [data_dir: string]: nothing -> string {
   let tmp = ($env | get --optional TMPDIR | default "" | str trim --right --char "/")
   let base = if $tmp != "" and ($"($tmp)/($name)/sock" | str length --utf-8-bytes) <= $SOCK_MAX { $tmp } else { "/tmp" }
   let link = ($base | path join $name)
-  if ($link | path type) == symlink or ($link | path exists) {
+  let kind = ([$link] | path type | get --optional 0 | default "")
+  if $kind == symlink {
     if ($link | path expand) == ($real | path expand) { return $link }
     rm --force $link
+  } else if $kind != "" {
+    error make {msg: $"($link) exists and is not a symlink \(lilcommerce needs that path for the store socket link\). Remove it and start again."}
   }
   ^ln -s $real $link
   $link
