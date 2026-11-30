@@ -1,3 +1,100 @@
 # LilCommerce
 
-LilCommerce is a local widget builder for BigCommerce Page Builder. It runs a small loopback-only server where you edit widget templates, preview them, run checks, and push them to a store. It is packaged as a Nix flake with a devshell module so any BigCommerce theme project can adopt it.
+LilCommerce is a local widget builder for BigCommerce Page Builder. It runs a small loopback-only server (127.0.0.1) where you edit widget templates, preview them locally and on the store, run checks, and push them to BigCommerce. It is packaged as a Nix flake with a devshell module, so any BigCommerce theme project can adopt it. The built-in help (linked from the builder's index page) documents the widget files, schema and Handlebars.
+
+> **One developer at a time.** Each widget maps to one template on the store and every push overwrites it. If two people work on the same widget at once, their pushes overwrite each other; if two people create the same new widget before either commits, BigCommerce gets duplicate templates.
+
+## Use it in a store project
+
+Add the flake input, and import the module in your `devshell.mkShell`:
+
+```nix
+inputs = {
+  nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  devshell.url = "github:numtide/devshell";
+  lilcommerce = {
+    url = "github:delegator/lilcommerce";
+    inputs.nixpkgs.follows = "nixpkgs";
+    inputs.devshell.follows = "devshell";
+  };
+};
+
+# in the devshell:
+devshell.mkShell {
+  imports = [ lilcommerce.devshellModules.lilcommerce ];
+  lilcommerce = {
+    widgetsDir = "widgets";
+    secretsFile = ./secrets.enc.json;
+  };
+}
+```
+
+See `examples/consumer/flake.nix` for a complete flake. The repository is public, so no token is needed to fetch it.
+
+### Options
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `enable` | bool | `true` | Add the launcher, its env and the service group. |
+| `widgetsDir` | string | `"widgets"` | Widget folders, relative to the project root (`LILCOMMERCE_WIDGETS_DIR`). |
+| `secretsFile` | path or null | `null` | sops file holding `BC_STORE_HASH` and `BC_ACCESS_TOKEN`, decrypted at shell entry. |
+| `port` | port or null | `null` | Fixed port (`LILCOMMERCE_PORT`); null uses the cached per-project port. |
+| `previewCss` | list of strings | `[]` | Preview stylesheet URLs (`LILCOMMERCE_PREVIEW_CSS`, space-separated). |
+| `storeLive` | bool | `false` | The store is live: no auto-push or forced Push (`LILCOMMERCE_STORE_LIVE`). |
+
+### Credentials
+
+The builder needs `BC_STORE_HASH` and `BC_ACCESS_TOKEN`. With `secretsFile` set, the shell decrypts them with sops on entry (you need a usable age key). The file is read from the copy Nix makes at evaluation, so after re-encrypting or rotating secrets, reload the shell (`direnv reload`, or re-enter `nix develop`). Without `secretsFile`, export them yourself.
+
+For the `LILCOMMERCE_*` variables, an already exported value wins over the module's setting. `BC_*` values come from the sops file when `secretsFile` is set.
+
+### State
+
+State lives in `.data/lilcommerce/` per checkout: the cached port (`port`) and the store. On shell entry the module adds `.data/` to the project's `.gitignore` if it is not already ignored; commit that change once. Each checkout or jj workspace has its own state and URL.
+
+The port is chosen on the first run and reused. If it is busy, `lilcommerce` stops with an error that suggests `--reset-port`. A port set explicitly (`--port`, `LILCOMMERCE_PORT`, or the `port` option) is used as given and not cached.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `lilcommerce` | Run the builder in the foreground (server and file watcher). Ctrl-C stops both. |
+| `lilcommerce test-live` | Run the live BigCommerce test; it creates and deletes a `zz-test-*` template on the store. |
+| `lilcommerce:start` / `lilcommerce:stop` | Start or stop the builder in the background through the devshell service group. |
+
+Flags (flag, then environment variable, then default):
+
+| Flag | Environment | Default |
+|---|---|---|
+| `--project <dir>` | `PRJ_ROOT` | current directory |
+| `--widgets-dir <dir>` | `LILCOMMERCE_WIDGETS_DIR` | `<project>/widgets` |
+| `--data-dir <dir>` | `PRJ_DATA_DIR` (plus `/lilcommerce`) | `<project>/.data/lilcommerce` |
+| `--port <n>` | `LILCOMMERCE_PORT` | cached in `<data-dir>/port` |
+| `--reset-port` | | pick a new free port and overwrite the cache |
+| `--preview-css <url>` (repeatable) | `LILCOMMERCE_PREVIEW_CSS` (space-separated) | none |
+| `--store-live` | `LILCOMMERCE_STORE_LIVE` (`true`, `1` or `yes`) | off |
+
+Without a preview stylesheet the preview has no theme CSS: run `stencil start`, view the page source and copy the theme CSS link into `previewCss`.
+
+## Standalone use
+
+Without the devshell module, export the credentials and run the app against a project directory:
+
+```sh
+export BC_STORE_HASH=... BC_ACCESS_TOKEN=...
+nix run github:delegator/lilcommerce -- --project .
+```
+
+## Upgrading
+
+```sh
+nix flake update lilcommerce
+```
+
+## About the first build
+
+The first build compiles http-nu 0.19 from source (about 10 minutes, no binary cache). It is pinned here because nixpkgs ships 0.17.2; the pin can be dropped once nixpkgs carries 0.19 or newer.
+
+## Future work
+
+`lilcommerce import`: list the store's custom widget templates and write a chosen one to `widgets/<slug>/` (template, schema, a config seeded from the schema defaults, and `widget.json` with its existing template uuid) so later pushes update it in place. See the design spec.

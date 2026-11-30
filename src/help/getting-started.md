@@ -39,12 +39,12 @@ Note: widgets already placed keep the version they were placed with. After a **P
 
 ## Live-store mode
 
-When the store is live, start the builder with `LILCOMMERCE_STORE_LIVE=true`. Auto-push is turned off and the forced **Push** button is disabled; only **Publish version** is allowed, which never changes widgets that are already placed. For example: `LILCOMMERCE_STORE_LIVE=true widgets`.
+When the store is live, start the builder with `LILCOMMERCE_STORE_LIVE=true`. Auto-push is turned off and the forced **Push** button is disabled; only **Publish version** is allowed, which never changes widgets that are already placed. For example: `LILCOMMERCE_STORE_LIVE=true lilcommerce` (or `lilcommerce --store-live`, or `storeLive = true` in the devshell module).
 
 ## Styling the preview
 
-The preview iframe has no theme CSS unless you configure `LILCOMMERCE_PREVIEW_CSS` (space-separated stylesheet URLs). Run `stencil start`, view the page source and copy the theme CSS link. See the README.
+The preview iframe has no theme CSS unless you configure `LILCOMMERCE_PREVIEW_CSS` (space-separated stylesheet URLs). Run `stencil start`, view the page source and copy the theme CSS link. Set it with `previewCss` in the devshell module, `--preview-css <url>`, or the env var (see the README).
 
 ## Where your settings state lives
 
-Auto-push on/off and the last-pushed hash are kept under `$TMPDIR/wb-store-<port>` and reset on reboot. Widget files are the only thing that matters long term.
+Auto-push on/off and the last-pushed hash are kept in `.data/lilcommerce/` in your checkout (ignored by version control, so each checkout and jj workspace has its own). The builder's port is chosen on first run and cached there in `.data/lilcommerce/port`, so its URL stays stable; if that port is busy, `lilcommerce` stops with an error and `lilcommerce --reset-port` picks a new one. Widget files are the only thing that matters long term.

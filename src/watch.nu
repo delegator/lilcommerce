@@ -1,6 +1,6 @@
 # Widget folder watcher: POSTs each change to any file directly inside
 # $LILCOMMERCE_WIDGETS_DIR/<slug>/ to the builder server's /_changed. Runs as plain `nu`
-# (see `widgets-watch`). The server may be down or restarting: connection
+# (started by `lilcommerce`). The server may be down or restarting: connection
 # errors are logged and skipped.
 
 const SLUG_RE = '^[a-z0-9]+(-[a-z0-9]+)*$'
@@ -43,7 +43,7 @@ def main [] {
     try {
       http post --content-type application/json $url {path: $path} | ignore
     } catch {|err|
-      print --stderr $"widgets-watch: could not reach ($url): ($err.msg)"
+      print --stderr $"lilcommerce watch: could not reach ($url): ($err.msg)"
     }
   }
   | ignore

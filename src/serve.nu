@@ -1,4 +1,4 @@
-# Widget builder server (http-nu). Run via the devshell: `widgets-serve` / `widgets`.
+# Widget builder server (http-nu). Started by the `lilcommerce` launcher.
 # Libraries resolve through `-I src/lib`; state lives in the --store.
 #
 # Routes:
