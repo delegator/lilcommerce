@@ -137,7 +137,8 @@ assert ($elements | any {|l| $l | str starts-with 'data: elements <header id="wi
 # Patches are single-line: the local pane carries the rendered starter in srcdoc.
 let pane = (first-kind $elements local)
 assert ($pane | str contains "srcdoc=")
-assert ($pane | str contains "Unstyled: set LILCOMMERCE_PREVIEW_CSS")
+assert ($pane | str contains "Unstyled: set the previewCss module option or LILCOMMERCE_PREVIEW_CSS (see Help: /help/getting-started)")
+assert (not ($pane | str contains "README"))
 # The BigCommerce pane says the widget was never pushed.
 assert ((first-kind $elements bc) | str contains "Not in BigCommerce yet")
 
@@ -320,7 +321,7 @@ assert ($frame | str contains 'href=&quot;https://cdn.example/b.css?x=1&amp;amp;
 assert not ($frame | str contains '"x"')
 assert not ($frame | str contains "Unstyled")
 $env.LILCOMMERCE_PREVIEW_CSS = ""
-assert ((preview-frame pane-local "<p>x</p>").__html | str contains "Unstyled: set LILCOMMERCE_PREVIEW_CSS — see README")
+assert ((preview-frame pane-local "<p>x</p>").__html | str contains "Unstyled: set the previewCss module option or LILCOMMERCE_PREVIEW_CSS (see Help: /help/getting-started)")
 let noted = (preview-frame pane-bc null "Not in BigCommerce yet").__html
 assert ($noted | str contains "Not in BigCommerce yet")
 assert not ($noted | str contains "<iframe")

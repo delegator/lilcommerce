@@ -13,7 +13,7 @@ use live.nu [store-live]
 # Served by serve.nu from $env.LILCOMMERCE_PICO_CSS (Pico 2.1.1, fetched by Nix).
 const PICO_CSS = "/static/pico.min.css"
 const AUTO_DISMISS = "setTimeout(() => el.remove(), 4000)"
-const UNSTYLED_NOTE = "Unstyled: set LILCOMMERCE_PREVIEW_CSS — see README"
+const UNSTYLED_NOTE = "Unstyled: set the previewCss module option or LILCOMMERCE_PREVIEW_CSS (see Help: /help/getting-started)"
 const LEADER_NOTICE = "This widget is open in a newer tab — pushes and notifications happen there."
 const SLUG_HINT = "lowercase letters, numbers and dashes; becomes the folder name "
 const NAME_HINT = "shown to merchants in Page Builder under Custom"

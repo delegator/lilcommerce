@@ -34,4 +34,13 @@ assert equal (change-paths {path: "/a", new_path: null}) ["/a"]
 assert equal (change-paths {path: "/a"}) ["/a"]
 assert equal (change-paths {path: null, new_path: "/b"}) ["/b"]
 
+# Run without LILCOMMERCE_WIDGETS_DIR: the error names the launcher, which sets it.
+const WATCH = (path self ../src/watch.nu)
+do {
+  let r = (with-env {LILCOMMERCE_WIDGETS_DIR: ""} { ^nu -n $WATCH | complete })
+  assert ($r.exit_code != 0)
+  assert ($r.stderr | str contains "LILCOMMERCE_WIDGETS_DIR is not set — start the builder with `lilcommerce`") $r.stderr
+  assert (not ($r.stderr | str contains "devshell")) $r.stderr
+}
+
 print "watch.test.nu: ok"

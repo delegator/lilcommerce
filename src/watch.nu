@@ -28,7 +28,7 @@ export def change-paths [e: record]: nothing -> list<string> {
 
 def main [] {
   let root = ($env | get --optional LILCOMMERCE_WIDGETS_DIR | default "")
-  if $root == "" { error make {msg: "LILCOMMERCE_WIDGETS_DIR is not set — run inside the devshell"} }
+  if $root == "" { error make {msg: "LILCOMMERCE_WIDGETS_DIR is not set — start the builder with `lilcommerce`, which sets it"} }
   let port = ($env | get --optional LILCOMMERCE_PORT | default "3001")
   let url = $"http://127.0.0.1:($port)/_changed"
   mkdir $root
