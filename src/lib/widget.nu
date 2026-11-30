@@ -80,6 +80,8 @@ export def "scaffold" [slug: string, name: string]: nothing -> record {
   let dest = ($root | path join $slug)
   try {
     cp --recursive $STARTER $dest
+    # The packaged starter lives in the read-only Nix store; cp keeps its modes.
+    ^chmod -R u+w $dest
     save-meta $slug {name: $name, bigcommerce: {template_uuid: null}}
     {ok: true}
   } catch {|e|
