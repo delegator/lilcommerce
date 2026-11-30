@@ -6,30 +6,43 @@ LilCommerce is a local widget builder for BigCommerce Page Builder. It runs a sm
 
 ## Use it in a store project
 
-Add the flake input, and import the module in your `devshell.mkShell`:
+Add the flake input and import the module in your devshell. A complete `flake.nix` (the same shape as `examples/consumer/flake.nix`):
 
 ```nix
-inputs = {
-  nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-  devshell.url = "github:numtide/devshell";
-  lilcommerce = {
-    url = "github:delegator/lilcommerce";
-    inputs.nixpkgs.follows = "nixpkgs";
-    inputs.devshell.follows = "devshell";
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    systems.url = "github:nix-systems/default";
+    devshell.url = "github:numtide/devshell";
+    lilcommerce.url = "github:delegator/lilcommerce";
   };
-};
 
-# in the devshell:
-devshell.mkShell {
-  imports = [ lilcommerce.devshellModules.lilcommerce ];
-  lilcommerce = {
-    widgetsDir = "widgets";
-    secretsFile = ./secrets.enc.json;
-  };
+  outputs =
+    {
+      nixpkgs,
+      systems,
+      devshell,
+      lilcommerce,
+      ...
+    }:
+    {
+      devShells = nixpkgs.lib.genAttrs (import systems) (system: {
+        default = devshell.legacyPackages.${system}.mkShell {
+          name = "my-store";
+          imports = [ lilcommerce.devshellModules.lilcommerce ];
+          lilcommerce = {
+            widgetsDir = "widgets";
+            # secretsFile = ./secrets.enc.json;  # sops file with BC_STORE_HASH, BC_ACCESS_TOKEN
+          };
+        };
+      });
+    };
 }
 ```
 
-See `examples/consumer/flake.nix` for a complete flake. The repository is public, so no token is needed to fetch it.
+The repository is public, so no token is needed to fetch it.
+
+Leave the `lilcommerce` input without `follows`. LilCommerce builds against its own locked nixpkgs: it needs Nushell 0.117 or newer and compiles http-nu from source. *Advanced:* `inputs.nixpkgs.follows = "nixpkgs"` works only if your nixpkgs provides Nushell >= 0.117 and builds http-nu, and then every nixpkgs bump in your project recompiles http-nu (about 10 minutes).
 
 ### Options
 
@@ -41,6 +54,7 @@ See `examples/consumer/flake.nix` for a complete flake. The repository is public
 | `port` | port or null | `null` | Fixed port (`LILCOMMERCE_PORT`); null uses the cached per-project port. |
 | `previewCss` | list of strings | `[]` | Preview stylesheet URLs (`LILCOMMERCE_PREVIEW_CSS`, space-separated). |
 | `storeLive` | bool | `false` | The store is live: no auto-push or forced Push (`LILCOMMERCE_STORE_LIVE`). |
+| `dataIgnore.enable` | bool | `true` | On shell entry, add the devshell data dir (`.data/`) to the project's `.gitignore` if it is not ignored (see State). |
 
 ### Credentials
 
@@ -50,9 +64,11 @@ For the `LILCOMMERCE_*` variables, an already exported value wins over the modul
 
 ### State
 
-State lives in `.data/lilcommerce/` per checkout: the cached port (`port`) and the store. On shell entry the module adds `.data/` to the project's `.gitignore` if it is not already ignored; commit that change once. Each checkout or jj workspace has its own state and URL.
+State lives in `.data/lilcommerce/` per checkout: the cached port (`port`), the store, and `lilcommerce.pid` while the builder runs. The launcher puts a `.gitignore` containing `*` in that folder, so it stays out of git even without the devshell. On shell entry the module also adds `.data/` to the project's `.gitignore` if it is not already ignored; commit that change once (turn this off with `dataIgnore.enable = false`). If git itself fails there (`git check-ignore` errors), the module warns and leaves `.gitignore` alone. Each checkout or jj workspace has its own state and URL.
 
-The port is chosen on the first run and reused. If it is busy, `lilcommerce` stops with an error that suggests `--reset-port`. A port set explicitly (`--port`, `LILCOMMERCE_PORT`, or the `port` option) is used as given and not cached.
+One builder runs per checkout. If `lilcommerce.pid` names a running process, `lilcommerce` refuses to start (with or without `--reset-port` or `--port`) and prints the running one's URL; stop it with Ctrl-C or `lilcommerce:stop`. A lock left by a process that is no longer running is replaced.
+
+The port is chosen on the first run and reused; the builder prints its URL as `LilCommerce: http://127.0.0.1:<port>`. If the cached port is busy and no other LilCommerce is running for this checkout, `lilcommerce` stops with an error that suggests `--reset-port`. A port set explicitly (`--port`, `LILCOMMERCE_PORT`, or the `port` option) is used as given and not cached.
 
 ## Commands
 
@@ -60,7 +76,8 @@ The port is chosen on the first run and reused. If it is busy, `lilcommerce` sto
 |---|---|
 | `lilcommerce` | Run the builder in the foreground (server and file watcher). Ctrl-C stops both. |
 | `lilcommerce test-live` | Run the live BigCommerce test; it creates and deletes a `zz-test-*` template on the store. |
-| `lilcommerce:start` / `lilcommerce:stop` | Start or stop the builder in the background through the devshell service group. |
+| `lilcommerce:start` | Run `lilcommerce` as the devshell service group `lilcommerce`. It runs in the foreground: stop it with Ctrl-C, or with `lilcommerce:stop` from another shell. |
+| `lilcommerce:stop` | Stop the builder started with `lilcommerce:start`. |
 
 Flags (flag, then environment variable, then default):
 
@@ -73,6 +90,8 @@ Flags (flag, then environment variable, then default):
 | `--reset-port` | | pick a new free port and overwrite the cache |
 | `--preview-css <url>` (repeatable) | `LILCOMMERCE_PREVIEW_CSS` (space-separated) | none |
 | `--store-live` | `LILCOMMERCE_STORE_LIVE` (`true`, `1` or `yes`) | off |
+
+An explicit `--project` means "this project": its widgets and data defaults (`<project>/widgets`, `<project>/.data/lilcommerce`) then ignore `LILCOMMERCE_WIDGETS_DIR` and `PRJ_DATA_DIR`. `--widgets-dir` and `--data-dir` still win.
 
 Without a preview stylesheet the preview has no theme CSS: run `stencil start`, view the page source and copy the theme CSS link into `previewCss`.
 
