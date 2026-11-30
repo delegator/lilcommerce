@@ -21,12 +21,12 @@ def stub [log: string, --create: record, --update: record, --preview: record] {
   let u = ($update | default (ok-resp "old-uuid" "v-update"))
   let p = ($preview | default {ok: true, status: 200, data: "<p>bc</p>", error: ""})
   {
-    create: {|name, template, schema|
-      ({call: create, name: $name} | to json --raw) + "\n" | save --append $log
+    create: {|name, template, schema, query|
+      ({call: create, name: $name, query: $query} | to json --raw) + "\n" | save --append $log
       $c
     }
-    update: {|uuid, name, template, schema, new_version|
-      ({call: update, uuid: $uuid, new_version: $new_version} | to json --raw) + "\n" | save --append $log
+    update: {|uuid, name, template, schema, new_version, query|
+      ({call: update, uuid: $uuid, new_version: $new_version, query: $query} | to json --raw) + "\n" | save --append $log
       $u
     }
     preview: {|uuid, config|
@@ -341,3 +341,33 @@ assert equal (calls $log | length) 0
 
 rm -rf $dir
 print "pipeline.test.nu: ok"
+
+# --- storefront_api_query: sent on create, update, publish, 404 re-create; null without ---
+fresh "w-q"
+let qfile = (wfile "w-q" widget.json)
+open $qfile | upsert bigcommerce.storefront_api_query "query { site { settings { storeName } } }" | save --force $qfile
+let log = $"($dir)/q-create.log"
+pipeline run "w-q" --mode push --client (stub $log) | ignore
+assert equal (calls $log | where call == create | first).query "query { site { settings { storeName } } }"
+let log = $"($dir)/q-update.log"
+pipeline run "w-q" --mode push --client (stub $log) | ignore
+assert equal (calls $log | where call == update | first).query "query { site { settings { storeName } } }"
+let log = $"($dir)/q-publish.log"
+pipeline run "w-q" --mode publish --client (stub $log) | ignore
+let u = (calls $log | where call == update | first)
+assert equal $u.new_version true
+assert equal $u.query "query { site { settings { storeName } } }"
+let log = $"($dir)/q-404.log"
+pipeline run "w-q" --mode push --client (stub $log --update {ok: false, status: 404, data: null, error: "Not Found"}) | ignore
+assert equal (calls $log | where call == create | first).query "query { site { settings { storeName } } }"
+# Without a query: null is passed.
+fresh "w-noq"
+let log = $"($dir)/noq.log"
+pipeline run "w-noq" --mode push --client (stub $log) | ignore
+assert equal (calls $log | where call == create | first).query null
+# payload-hash: unchanged formula without a query; differs with one.
+let s = {a: 1}
+assert equal (payload-hash "N" "T" $s null) ({name: "N", template: "T", schema: $s} | to json --raw | hash sha256)
+assert equal (payload-hash "N" "T" $s "") (payload-hash "N" "T" $s null)
+assert not ((payload-hash "N" "T" $s "q1") == (payload-hash "N" "T" $s null))
+assert not ((payload-hash "N" "T" $s "q1") == (payload-hash "N" "T" $s "q2"))

@@ -23,16 +23,24 @@ def issue [level: string, file: string, where: string, message: string, fix: str
 # BigCommerce client backed by bc.nu. Tests pass stubs with the same shape.
 def default-client []: nothing -> record {
   {
-    create: {|name, template, schema| bc template create --name $name --template $template --schema $schema }
-    update: {|uuid, name, template, schema, new_version|
+    create: {|name, template, schema, query| bc template create --name $name --template $template --schema $schema --query $query }
+    update: {|uuid, name, template, schema, new_version, query|
       if $new_version {
-        bc template update $uuid --name $name --template $template --schema $schema --new-version
+        bc template update $uuid --name $name --template $template --schema $schema --query $query --new-version
       } else {
-        bc template update $uuid --name $name --template $template --schema $schema
+        bc template update $uuid --name $name --template $template --schema $schema --query $query
       }
     }
     preview: {|uuid, config| bc template preview $uuid $config }
   }
+}
+
+# What a push sends, as a hash. The query joins the payload only when non-empty,
+# so widgets without one keep their existing hashes.
+export def payload-hash [name: string, template: string, schema: any, query: any]: nothing -> string {
+  let base = {name: $name, template: $template, schema: $schema}
+  let payload = if ($query | describe) == "string" and $query != "" { $base | insert storefront_api_query $query } else { $base }
+  $payload | to json --raw | hash sha256
 }
 
 def is-record [v: any]: nothing -> bool { $v | describe | str starts-with "record" }
@@ -109,8 +117,8 @@ def failed-event [op: string, r: record, uuid: any]: nothing -> record {
 }
 
 # Create a template and write its uuid to widget.json.
-def push-create [slug: string, client: record, name: string, template: string, schema: any, detail: any]: nothing -> record {
-  let r = (do $client.create $name $template $schema)
+def push-create [slug: string, client: record, name: string, template: string, schema: any, query: any, detail: any]: nothing -> record {
+  let r = (do $client.create $name $template $schema $query)
   if not $r.ok { return (failed-event create $r null) }
   let uuid = ($r.data | get --optional uuid)
   let ver = ($r.data | get --optional current_version_uuid)
@@ -124,17 +132,17 @@ def push-create [slug: string, client: record, name: string, template: string, s
   push-event ok create null $r.status $detail $uuid $ver null
 }
 
-def do-push [slug: string, client: record, mode: string, uuid: any, name: string, template: string, schema: any]: nothing -> record {
+def do-push [slug: string, client: record, mode: string, uuid: any, name: string, template: string, schema: any, query: any]: nothing -> record {
   if $uuid == null {
-    return (push-create $slug $client $name $template $schema null)
+    return (push-create $slug $client $name $template $schema $query null)
   }
   let op = if $mode == "publish" { "publish" } else { "update" }
-  let r = (do $client.update $uuid $name $template $schema ($mode == "publish"))
+  let r = (do $client.update $uuid $name $template $schema ($mode == "publish") $query)
   if $r.ok {
     let data = ($r.data | default {})
     push-event ok $op null $r.status null ($data | get --optional uuid | default $uuid) ($data | get --optional current_version_uuid) null
   } else if $r.status == 404 {
-    push-create $slug $client $name $template $schema $DETAIL_RECREATED
+    push-create $slug $client $name $template $schema $query $DETAIL_RECREATED
   } else {
     failed-event $op $r $uuid
   }
@@ -201,9 +209,11 @@ export def "pipeline run" [
   let old_uuid = if ($raw_uuid | describe) == "string" { $raw_uuid } else { null }
   let live = (store-live)
   let name = ($meta | get --optional name | default $slug)
+  let raw_query = if (is-record $bcmeta) { $bcmeta | get --optional storefront_api_query } else { null }
+  let query = if ($raw_query | describe) == "string" { $raw_query } else { null }
   # Identifies what a push sends; widget.json's uuid is not part of it
   # (the uuid is compared separately, against --last-uuid).
-  let payload_hash = ({name: $name, template: $template, schema: $schema.value} | to json --raw | hash sha256)
+  let payload_hash = (payload-hash $name $template $schema.value $query)
   # true when template `u` already holds exactly this payload.
   let in_store = {|u| $u != null and $last_hash == $payload_hash and $last_uuid == $u }
   let push_ev = if $mode == "open" {
@@ -218,7 +228,7 @@ export def "pipeline run" [
   } else if $mode == "auto" and (do $in_store $old_uuid) {
     null   # already pushed exactly this payload to this template: no push, no notification
   } else {
-    let ev = (do-push $slug $client $mode $old_uuid $name $template $schema.value)
+    let ev = (do-push $slug $client $mode $old_uuid $name $template $schema.value $query)
     if $ev.result == "ok" { $ev | upsert payload_hash $payload_hash } else { $ev }
   }
   let pushed = ($push_ev != null and $push_ev.result == "ok")
