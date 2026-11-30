@@ -340,8 +340,8 @@ export def import-error [uuid: string, message: string]: nothing -> record {
   field-error (error-id $uuid) $message
 }
 
-# Import page. result: `admin unmanaged`; deleted: name from ?deleted=.
-export def import-page [result: record, deleted?: any]: nothing -> record {
+# Import page. result: `admin unmanaged`; deleted/note: from ?deleted= and ?note=.
+export def import-page [result: record, deleted?: any, note?: any]: nothing -> record {
   let body = if not $result.ok {
     [(ARTICLE {class: [notice notice-failed], role: alert} [(P (text $result.error))])]
   } else if $result.total == 0 {
@@ -367,10 +367,74 @@ export def import-page [result: record, deleted?: any]: nothing -> record {
     }
   }
   page "Import from store" [
-    (if $deleted != null { P {role: status} $"Deleted (text $deleted)." } else { [] })
+    (if $deleted != null {
+      P {role: status} ([$"Deleted (text $deleted)." (text $note)] | where $it != "" | str join " ")
+    } else { [] })
     (single-dev-warning)
     (SECTION [(H1 "Import from store") ...$body])
   ]
+}
+
+const STORE_WARNING = "This deletes the template from BigCommerce. Any placed widgets that use it on storefront pages may stop rendering. BigCommerce does not say where it is used. This cannot be undone."
+const LIVE_WARNING = " LILCOMMERCE_STORE_LIVE is set, so shoppers see any storefront page that breaks."
+
+# Inline error on a confirmation page (patched by its POST).
+export def confirm-error [message?: any]: nothing -> record {
+  field-error confirm-error $message
+}
+
+# Typed-name confirmation page for a destructive delete.
+# kind "store": target {uuid, name, date_modified?, channel_id?, storefront_api_query?};
+#   the uuid must already be `admin valid-uuid` (it goes into the @post URL).
+# The expected text reaches Datastar only through `to json` in data-signals;
+# the disabled expression compares signals, never the text itself.
+export def confirm-page [kind: string, target: record, error?: any]: nothing -> record {
+  let c = match $kind {
+    "store" => {
+      let q = ($target | get --optional storefront_api_query)
+      {
+        title: "Delete store template"
+        expected: (text $target.name)
+        action: $"/import/($target.uuid)/delete"
+        cancel: "/import"
+        details: [
+          [Name (text $target.name)]
+          ["Template uuid" (CODE $target.uuid)]
+          ["Last modified" (modified ($target | get --optional date_modified))]
+          [Channel (text ($target | get --optional channel_id))]
+        ]
+        notes: (if ($q | describe) == "string" and $q != "" { [$QUERY_NOTE] } else { [] })
+        warning: $STORE_WARNING
+      }
+    }
+    _ => { error make {msg: $"confirm-page: unknown kind ($kind)"} }
+  }
+  page $c.title [
+    (SECTION [
+      (H1 $c.title)
+      (TABLE [(TBODY ($c.details | each {|d| TR [(TH {scope: row} $d.0) (TD $d.1)] }))])
+      ...($c.notes | each {|n| P [(SMALL $n)] })
+      (ARTICLE {class: [notice notice-failed], role: alert} [
+        (P $c.warning)
+        (if (store-live) { P [(STRONG "Store is live.") $LIVE_WARNING] } else { [] })
+      ])
+      (FORM {data-signals: ({confirm: "", expected: $c.expected} | to json --raw), "data-on:submit__prevent": $"@post\('($c.action)')"} [
+        (LABEL [
+          "Type " (CODE $c.expected) " to confirm"
+          (INPUT {type: text, autocomplete: off, spellcheck: "false", "data-bind:confirm": "", aria-describedby: confirm-error})
+          (confirm-error $error)
+        ])
+        (BUTTON {type: submit, class: contrast, disabled: true, "data-attr:disabled": "$confirm !== $expected"} "Delete permanently")
+        " "
+        (A {href: $c.cancel, role: button, class: [secondary outline]} "Cancel")
+      ])
+    ])
+  ]
+}
+
+# A page with one message and a link back (refusals, not-found).
+export def message-page [title: string, message: string, back: string, back_label: string]: nothing -> record {
+  page $title [(SECTION [(H1 $title) (P $message) (P [(A {href: $back} $back_label)])])]
 }
 
 # Widget page. The stream (data-init) lives outside #widget so a `missing`

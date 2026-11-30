@@ -5,8 +5,11 @@
 #   GET  /                    index: widgets, single-developer warning, New widget form
 #   POST /new                 signals {slug, name} -> scaffold + redirect, or inline errors (SSE)
 #   GET  /w/:slug             widget page (404 page when the folder is missing)
-#   GET  /import              store templates no widget manages (?deleted=<name> notice)
+#   GET  /import              store templates no widget manages (?deleted=<name>&note= notice)
 #   POST /import/:uuid        signals {slug_<uuid w/o dashes>} -> import + redirect, or row error (SSE)
+#   GET  /import/:uuid/delete typed-name confirmation page (404 when gone or not custom)
+#   POST /import/:uuid/delete signals {confirm} -> delete on BigCommerce + redirect, or #confirm-error (SSE)
+#                             :uuid =~ ^[0-9a-f-]+$ (case-insensitive), else 404 with no BigCommerce call
 #   GET  /help/:page         help/<page>.md rendered (placeholder until written); page =~ ^[a-z-]+$
 #   POST /_changed            {path}            file watcher -> changed.<slug>   204
 #   POST /w/:slug/autopush    signals {autopush} -> settings.<slug>              204
@@ -79,6 +82,35 @@ def import-template [uuid: string, body: string, req: record]: nothing -> any {
   [($"/w/($slug)" | to datastar-redirect)] | to sse
 }
 
+# GET confirmation page for deleting store template `uuid`. Never deletes.
+def store-delete-screen [uuid: string]: nothing -> any {
+  let t = (admin store-template $uuid)
+  if not $t.ok {
+    return (message-page "Not found" $t.error "/import" "← Import from store" | with-status 404)
+  }
+  let refusal = (admin managed-refusal $uuid)
+  if $refusal != null {
+    return (message-page "Cannot delete here" $refusal "/" "← All widgets")
+  }
+  confirm-page store ($t.template | upsert uuid $uuid)
+}
+
+# POST: delete store template `uuid` when signal `confirm` is exactly its name.
+def store-delete [uuid: string, body: string, req: record]: nothing -> any {
+  let confirm = ($body | from datastar-signals $req | get --optional confirm)
+  let r = if ($confirm | describe) == "string" {
+    admin delete-store $uuid $confirm
+  } else {
+    {ok: false, error: "Type the template name exactly to confirm."}
+  }
+  if not $r.ok {
+    return ([((confirm-error $r.error).__html | to datastar-patch-elements)] | to sse)
+  }
+  # build-query percent-encodes quotes, so the URL is safe in the redirect's JS string.
+  let query = ({deleted: $r.name} | merge (if $r.note != null { {note: $r.note} } else { {} }) | url build-query)
+  [($"/import?($query)" | to datastar-redirect)] | to sse
+}
+
 def index []: nothing -> any {
   index-page (widget list | each {|w| $w | insert status (stream status $w.slug) })
 }
@@ -142,10 +174,24 @@ def pico []: nothing -> any {
     (route {method: POST path: "/new"} {|req ctx| new-widget $in $req })
 
     (route {method: GET path: "/import"} {|req ctx|
-      import-page (admin unmanaged) ($req | get --optional query.deleted)
+      import-page (admin unmanaged) ($req | get --optional query.deleted) ($req | get --optional query.note)
     })
 
-    (route {method: POST path-matches: "/import/:uuid"} {|req ctx| import-template $ctx.uuid $in $req })
+    # Uuids are checked before any BigCommerce call (and before they reach a URL).
+    (route {method: GET path-matches: "/import/:uuid/delete"} {|req ctx|
+      if not (admin valid-uuid $ctx.uuid) { return (not-found) }
+      store-delete-screen $ctx.uuid
+    })
+
+    (route {method: POST path-matches: "/import/:uuid/delete"} {|req ctx|
+      if not (admin valid-uuid $ctx.uuid) { return (not-found) }
+      store-delete $ctx.uuid $in $req
+    })
+
+    (route {method: POST path-matches: "/import/:uuid"} {|req ctx|
+      if not (admin valid-uuid $ctx.uuid) { return (not-found) }
+      import-template $ctx.uuid $in $req
+    })
 
     (route {method: GET path-matches: "/help/:page"} {|req ctx| help $ctx.page })
 

@@ -373,7 +373,7 @@ assert equal (open --raw $stub_log | lines | last 2) [update preview]
 # --- Import from store: GET /import, POST /import/:uuid ---
 use bc.nu
 use pipeline.nu *
-widget set-uuid card u-card
+widget set-uuid card aa-01
 const HERO_QUERY = "query { site { settings { storeName } } }"
 const HERO_SCHEMA = [{type: tab, label: "Content", sections: [{label: "Text", settings: [{type: text, id: title, label: "Title", default: "Hi"}]}]}]
 def tpl [uuid: string, name: string, extra: record = {}] {
@@ -381,15 +381,16 @@ def tpl [uuid: string, name: string, extra: record = {}] {
    template: $"<p>($name)</p>", schema: [], storefront_api_query: ""} | merge $extra
 }
 let store_tpls = [
-  (tpl u-card card)
-  (tpl u-hero Hero {storefront_api_query: $HERO_QUERY, template: "<h1>{{title}}</h1>", schema: $HERO_SCHEMA})
-  (tpl u-b1 Banner)
-  (tpl u-b2 Banner)
-  (tpl u-pp "PP banner" {kind: "pp-homepage-fullbanner"})
+  (tpl aa-01 card)
+  (tpl aa-02 Hero {storefront_api_query: $HERO_QUERY, template: "<h1>{{title}}</h1>", schema: $HERO_SCHEMA})
+  (tpl aa-b1 Banner)
+  (tpl aa-b2 Banner)
+  (tpl aa-ff "PP banner" {kind: "pp-homepage-fullbanner"})
 ]
 let bc_log = $"($dir)/bc.log"
 # BigCommerce client seam: every call is logged; `list` returns `$list`.
-def bc-stub [log: string, list: record, tpls: list] {
+# `delete` answers `--delete-status` (204 = deleted).
+def bc-stub [log: string, list: record, tpls: list, --delete-status: int = 204] {
   {
     list: {|| "list\n" | save --append $log; $list }
     get: {|uuid|
@@ -401,7 +402,14 @@ def bc-stub [log: string, list: record, tpls: list] {
         {ok: true, status: 200, data: ($t | first), error: ""}
       }
     }
-    delete: {|uuid| $"delete ($uuid)\n" | save --append $log; {ok: true, status: 204, data: null, error: ""} }
+    delete: {|uuid|
+      $"delete ($uuid)\n" | save --append $log
+      if $delete_status == 204 {
+        {ok: true, status: 204, data: null, error: ""}
+      } else {
+        {ok: false, status: $delete_status, data: null, error: (bc explain $delete_status delete)}
+      }
+    }
   }
 }
 def list-ok [tpls: list] { {ok: true, status: 200, data: $tpls, error: ""} }
@@ -410,29 +418,29 @@ $env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $store_tpls) $store_tpls)
 let imp = (decoded (html-of (null | do $handler (req GET "/import"))))
 assert ($imp | str contains "Hero")
 assert equal ($imp | parse --regex '<td>(?<n>Banner)</td>' | length) 2 "two Banner rows"
-assert not ($imp | str contains "u-card")
-assert not ($imp | str contains "u-pp")
+assert not ($imp | str contains "aa-01")
+assert not ($imp | str contains "aa-ff")
 assert not ($imp | str contains "PP banner")
-assert ($imp | str contains '{"slug_ub1":"banner"}')
-assert ($imp | str contains '{"slug_ub2":"banner-2"}')
-assert ($imp | str contains '{"slug_uhero":"hero"}')
-assert ($imp | str contains "data-bind:slug_uhero")
-assert ($imp | str contains 'id="import-error-uhero"')
-assert ($imp | str contains "@post('/import/u-hero')")
-assert ($imp | str contains 'href="/import/u-hero/delete"')
+assert ($imp | str contains '{"slug_aab1":"banner"}')
+assert ($imp | str contains '{"slug_aab2":"banner-2"}')
+assert ($imp | str contains '{"slug_aa02":"hero"}')
+assert ($imp | str contains "data-bind:slug_aa02")
+assert ($imp | str contains 'id="import-error-aa02"')
+assert ($imp | str contains "@post('/import/aa-02')")
+assert ($imp | str contains 'href="/import/aa-02/delete"')
 assert equal ($imp | split row "Uses a Storefront GraphQL query. LilCommerce keeps it and sends it on every push, but the local preview won't have its data." | length) 2 "query note once"
 assert ($imp | str contains "4 custom templates on the store; 1 already managed (card).")
 assert not ($imp | str contains "Channel")
 assert ($imp | str contains "One developer at a time")
-# Banner (u-b1) sorts before Hero.
-assert (($imp | str index-of "u-b1") < ($imp | str index-of "u-hero"))
+# Banner (aa-b1) sorts before Hero.
+assert (($imp | str index-of "aa-b1") < ($imp | str index-of "aa-02"))
 # The index links here.
 let index = (html-of (null | do $handler (req GET "/")))
 assert ($index | str contains 'href="/import"')
 assert ($index | str contains "Import from store")
 
 # A second channel brings the Channel column.
-let multi = ($store_tpls | append (tpl u-ch2 "Other channel" {channel_id: 2}))
+let multi = ($store_tpls | append (tpl aa-c2 "Other channel" {channel_id: 2}))
 $env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $multi) $multi)
 assert ((html-of (null | do $handler (req GET "/import"))) | str contains "Channel")
 
@@ -447,7 +455,7 @@ $env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok []) [])
 let empty = (decoded (html-of (null | do $handler (req GET "/import"))))
 assert ($empty | str contains "The store has no custom widget templates.")
 assert not ($empty | str contains "<table")
-$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok [(tpl u-card card)]) [])
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok [(tpl aa-01 card)]) [])
 let all_managed = (decoded (html-of (null | do $handler (req GET "/import"))))
 assert ($all_managed | str contains "Every custom widget template on the store is already in widgets/.")
 assert not ($all_managed | str contains "<table")
@@ -458,47 +466,176 @@ let del_page = (html-of (null | do $handler ((req GET "/import") | upsert query 
 assert ($del_page | str contains "Deleted &lt;b&gt;Old&lt;/b&gt;.")
 
 # POST imports: folder, settings off, pushed hash matching the pipeline.
-let res = ({slug_uhero: "hero"} | to json | do $handler (req POST "/import/u-hero") | str join)
+let res = ({slug_aa02: "hero"} | to json | do $handler (req POST "/import/aa-02") | str join)
 assert ($res | str contains "/w/hero") $res
 let hero_meta = (open ($env.LILCOMMERCE_WIDGETS_DIR | path join hero widget.json))
-assert equal $hero_meta.bigcommerce.template_uuid u-hero
+assert equal $hero_meta.bigcommerce.template_uuid aa-02
 assert equal $hero_meta.bigcommerce.storefront_api_query $HERO_QUERY
 assert equal (.last settings.hero).meta.autopush false
 let pushed_hero = (.last pushed.hero).meta
-assert equal $pushed_hero.uuid u-hero
+assert equal $pushed_hero.uuid aa-02
 let files_hash = (payload-hash $hero_meta.name (open --raw ($env.LILCOMMERCE_WIDGETS_DIR | path join hero template.html))
   (open --raw ($env.LILCOMMERCE_WIDGETS_DIR | path join hero schema.json) | from json) $hero_meta.bigcommerce.storefront_api_query)
 assert equal $pushed_hero.hash $files_hash
-let hero_run = (pipeline run hero --mode auto --autopush=true --last-hash $pushed_hero.hash --last-uuid u-hero --client $stub)
+let hero_run = (pipeline run hero --mode auto --autopush=true --last-hash $pushed_hero.hash --last-uuid aa-02 --client $stub)
 assert equal ($hero_run | where kind == push | length) 0 "imported widget re-pushed"
 assert not ($hero_run | where kind == bc | first | get stale)
 
 # Same uuid again (now managed): refused, nothing written.
-let again = ({slug_uhero: "hero-again"} | to json | do $handler (req POST "/import/u-hero") | str join)
-assert ($again | str contains 'id="import-error-uhero"')
+let again = ({slug_aa02: "hero-again"} | to json | do $handler (req POST "/import/aa-02") | str join)
+assert ($again | str contains 'id="import-error-aa02"')
 assert ($again | str contains "Already imported as hero.")
 assert not ($again | str contains "/w/hero-again")
 assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join hero-again | path exists)
 
 # Bad slug: valid-slug's message on the row; no folder.
-let bad = ({slug_ub1: "Bad Slug"} | to json | do $handler (req POST "/import/u-b1") | str join)
-assert ($bad | str contains 'id="import-error-ub1"')
+let bad = ({slug_aab1: "Bad Slug"} | to json | do $handler (req POST "/import/aa-b1") | str join)
+assert ($bad | str contains 'id="import-error-aab1"')
 assert ($bad | str contains "Use lowercase letters, digits and single hyphens only")
 assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join "Bad Slug" | path exists)
 
 # Template gone from the store: the bc error on the row.
-let gone = ({slug_ugone: "gone"} | to json | do $handler (req POST "/import/u-gone") | str join)
-assert ($gone | str contains 'id="import-error-ugone"')
+let gone = ({slug_dead00: "gone"} | to json | do $handler (req POST "/import/dead-00") | str join)
+assert ($gone | str contains 'id="import-error-dead00"')
 assert ($gone | str contains (bc explain 404 get))
 assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join gone | path exists)
 
 # Cross-origin import is refused before anything runs.
-let r = ({slug_ub2: "banner"} | to json | do $handler (req-h POST "/import/u-b2" {origin: "https://evil.example"}) | metadata)
+let r = ({slug_aab2: "banner"} | to json | do $handler (req-h POST "/import/aa-b2" {origin: "https://evil.example"}) | metadata)
 assert equal (status-of $r) 403
 assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join banner | path exists)
 
 # Import never deletes (or writes) on the store.
 assert not (open --raw $bc_log | lines | any {|l| $l | str starts-with "delete" })
+
+# --- Route uuids must be hex and dashes: anything else is 404 before any client call ---
+for path in ["/import/x'y" "/import/x'y/delete" "/import/AA-ZZ/delete"] {
+  let calls = (open --raw $bc_log | lines | length)
+  let r = ({slug_xy: "xy", confirm: "x"} | to json | do $handler (req POST $path) | metadata)
+  assert equal (status-of $r) 404 $"POST ($path) should be 404"
+  let r = (null | do $handler (req GET $path) | metadata)
+  assert equal (status-of $r) 404 $"GET ($path) should be 404"
+  assert equal (open --raw $bc_log | lines | length) $calls $"($path) reached the client"
+}
+# A store template with such a uuid gets no row (no href or @post built from it).
+let weird = ($store_tpls | append (tpl "x'y" "Weird one"))
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $weird) $weird)
+let weird_page = (decoded (html-of (null | do $handler (req GET "/import"))))
+assert not ($weird_page | str contains "Weird one")
+assert not ($weird_page | str contains "x'y")
+
+# --- Delete an unmanaged store template: GET/POST /import/:uuid/delete ---
+const STORE_WARNING = "This deletes the template from BigCommerce. Any placed widgets that use it on storefront pages may stop rendering. BigCommerce does not say where it is used. This cannot be undone."
+const CONFIRM_ERROR = "Type the template name exactly to confirm."
+const ODD = "Bob's \"Hero\" <b>"
+let del_tpls = [
+  (tpl aa-01 card)
+  (tpl aa-02 Hero)
+  (tpl aa-03 Hero {storefront_api_query: $HERO_QUERY})
+  (tpl aa-0dd $ODD)
+  (tpl aa-04 Banner)
+  (tpl aa-ff "PP banner" {kind: "pp-homepage-fullbanner"})
+]
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $del_tpls) $del_tpls)
+def deletes [log: string] { open --raw $log | lines | where ($it | str starts-with "delete") }
+def del-post [handler: closure, uuid: string, signals: record] {
+  $signals | to json | do $handler (req POST $"/import/($uuid)/delete") | str join
+}
+
+# The Import row links here.
+assert ((decoded (html-of (null | do $handler (req GET "/import")))) | str contains 'href="/import/aa-03/delete"')
+
+# GET: details, warning, Datastar-guarded button; never deletes.
+let r = (null | do $handler (req GET "/import/aa-03/delete") | metadata)
+assert equal (status-of $r) null
+let conf = (decoded (html-of (null | do $handler (req GET "/import/aa-03/delete"))))
+for s in [
+  "Hero" "aa-03" $STORE_WARNING "Uses a Storefront GraphQL query."
+  'data-bind:confirm' 'data-attr:disabled="$confirm !== $expected"' '{"confirm":"","expected":"Hero"}'
+  "@post('/import/aa-03/delete')" 'id="confirm-error"' 'href="/import"' "Cancel" "Delete permanently"
+] {
+  assert ($conf | str contains $s) $"confirm page lacks ($s)"
+}
+assert not ($conf | str contains "Store is live")
+# A name with quotes and markup is only ever escaped text / JSON inside an escaped attribute.
+let odd_raw = (html-of (null | do $handler (req GET "/import/aa-0dd/delete")))
+assert not ($odd_raw | str contains "<b>")
+assert not ($odd_raw | str contains "Bob's")
+assert ($odd_raw | str contains "Bob&#x27;s &quot;Hero&quot; &lt;b&gt;")
+assert ((decoded $odd_raw) | str contains r#'{"confirm":"","expected":"Bob's \"Hero\" &lt;b&gt;"}'#)
+assert ((decoded $odd_raw) | str contains 'data-attr:disabled="$confirm !== $expected"')
+assert equal (deletes $bc_log) [] "GET deleted"
+
+# Store live: deletes stay possible, with an extra warning.
+$env.LILCOMMERCE_STORE_LIVE = "true"
+let live_conf = (decoded (html-of (null | do $handler (req GET "/import/aa-03/delete"))))
+assert ($live_conf | str contains "Store is live")
+assert ($live_conf | str contains "data-bind:confirm")
+$env.LILCOMMERCE_STORE_LIVE = "false"
+
+# GET refusals: unknown -> 404; managed -> refusal, no form; non-custom -> 404.
+let r = (null | do $handler (req GET "/import/dead-00/delete") | metadata)
+assert equal (status-of $r) 404
+assert ((decoded (html-of (null | do $handler (req GET "/import/dead-00/delete")))) | str contains (bc explain 404 get))
+let managed_conf = (decoded (html-of (null | do $handler (req GET "/import/aa-01/delete"))))
+assert ($managed_conf | str contains "Delete it from the widget list instead")
+assert not ($managed_conf | str contains "data-bind:confirm")
+let r = (null | do $handler (req GET "/import/aa-ff/delete") | metadata)
+assert equal (status-of $r) 404
+assert not ((html-of (null | do $handler (req GET "/import/aa-ff/delete"))) | str contains "data-bind:confirm")
+assert equal (deletes $bc_log) [] "GET refusal deleted"
+
+# POST without an exact match: inline error, no delete.
+for sig in [{confirm: "Hero "} {confirm: "hero"} {confirm: " Hero"} {} {confirm: 42} {confirm: null}] {
+  let out = (del-post $handler aa-03 $sig)
+  assert ($out | str contains 'id="confirm-error"') $"($sig | to nuon): ($out)"
+  assert ($out | str contains $CONFIRM_ERROR) $"($sig | to nuon): ($out)"
+  assert not ($out | str contains "/import?deleted")
+}
+# The client-side `expected` signal is not trusted.
+assert ((del-post $handler aa-03 {confirm: "x", expected: "x"}) | str contains $CONFIRM_ERROR)
+assert equal (deletes $bc_log) [] "mismatched confirm deleted"
+
+# Managed (card, and Hero imported above): refused.
+let out = (del-post $handler aa-01 {confirm: "card"})
+assert ($out | str contains 'id="confirm-error"')
+assert ($out | str contains "Delete it from the widget list instead")
+assert ((del-post $handler aa-02 {confirm: "Hero"}) | str contains "Delete it from the widget list instead")
+# Non-custom kind and unknown uuid: refused.
+let out = (del-post $handler aa-ff {confirm: "PP banner"})
+assert ($out | str contains 'id="confirm-error"')
+assert not ($out | str contains "/import?deleted")
+let out = (del-post $handler dead-00 {confirm: "Gone"})
+assert ($out | str contains (bc explain 404 get))
+assert equal (deletes $bc_log) [] "refused POST deleted"
+
+# Cross-origin: 403 before anything runs.
+let r = ({confirm: "Hero"} | to json | do $handler (req-h POST "/import/aa-03/delete" {origin: "https://evil.example"}) | metadata)
+assert equal (status-of $r) 403
+assert equal (deletes $bc_log) [] "cross-origin deleted"
+
+# Exact match: one delete, redirect with the name url-encoded.
+let out = (del-post $handler aa-03 {confirm: "Hero"})
+assert ($out | str contains "/import?deleted=Hero'") $out
+assert equal (deletes $bc_log) ["delete aa-03"]
+let out = (del-post $handler aa-0dd {confirm: $ODD})
+assert ($out | str contains "/import?deleted=Bob%27s+%22Hero%22+%3Cb%3E'") $out
+assert equal (deletes $bc_log | length) 2
+
+# Delete failure: inline error, no redirect.
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $del_tpls) $del_tpls --delete-status 500)
+let out = (del-post $handler aa-04 {confirm: "Banner"})
+assert ($out | str contains 'id="confirm-error"')
+assert ($out | str contains (bc explain 500 delete))
+assert not ($out | str contains "/import?deleted")
+# 404 on delete: it was already gone, which counts as success.
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $del_tpls) $del_tpls --delete-status 404)
+use admin.nu
+assert equal (admin delete-store aa-04 Banner) {ok: true, error: null, name: "Banner", note: "It was already gone."}
+let out = (del-post $handler aa-04 {confirm: "Banner"})
+assert ($out | str contains "/import?deleted=Banner&note=It+was+already+gone.'") $out
+let noted_page = (html-of (null | do $handler ((req GET "/import") | upsert query {deleted: "Banner", note: "It was already gone."})))
+assert ($noted_page | str contains "Deleted Banner. It was already gone.")
 hide-env LILCOMMERCE_BC_CLIENT
 
 rm -rf $dir
