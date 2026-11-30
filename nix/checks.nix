@@ -13,8 +13,10 @@ let
   runner = pkgs.writeShellApplication {
     name = "lilcommerce-dev-test";
     runtimeInputs = [
+      pkgs.bash
       pkgs.coreutils
       pkgs.nodejs_24
+      pkgs.nushell
       http-nu
     ];
     text = ''
@@ -42,7 +44,8 @@ in
 {
   inherit runner;
 
-  offline = pkgs.runCommand "lilcommerce-offline-tests" { } ''
+  # Loopback only: the launcher tests pick and bind local ports.
+  offline = pkgs.runCommand "lilcommerce-offline-tests" { __darwinAllowLocalNetworking = true; } ''
     export HOME="$TMPDIR/home"
     mkdir -p "$HOME"
     cp -r ${src} repo

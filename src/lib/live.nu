@@ -3,7 +3,7 @@
 # true for true / "true" / "1" / "yes" (case-insensitive, trimmed).
 export def truthy [v: any]: nothing -> bool {
   if $v == null { return false }
-  ($v | into string | str trim | str downcase) in ["true" "1" "yes"]
+  ($v | into string | str trim | str lowercase) in ["true" "1" "yes"]
 }
 
 # true when the store is marked live: auto-push and forced Push are disabled.
