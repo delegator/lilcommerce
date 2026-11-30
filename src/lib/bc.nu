@@ -91,7 +91,7 @@ export def request [method: string, path: string, op: string, body?: any, --raw-
   }
 }
 
-def put-body [name?: string, template?: string, schema?: list, query?: string]: nothing -> record {
+def put-body [name?: string, template?: string, schema?: list, query?: any]: nothing -> record {
   mut b = {}
   if $name != null { $b = ($b | insert name $name) }
   if $template != null { $b = ($b | insert template $template) }
@@ -100,11 +100,11 @@ def put-body [name?: string, template?: string, schema?: list, query?: string]: 
   $b
 }
 
-export def "template create" [--name: string, --template: string, --schema: list, --query: string]: nothing -> record {
+export def "template create" [--name: string, --template: string, --schema: list, --query: any]: nothing -> record {
   request POST "/widget-templates" "create" (put-body $name $template $schema $query)
 }
 
-export def "template update" [uuid: string, --name: string, --template: string, --schema: list, --query: string, --new-version]: nothing -> record {
+export def "template update" [uuid: string, --name: string, --template: string, --schema: list, --query: any, --new-version]: nothing -> record {
   mut b = (put-body $name $template $schema $query)
   if $new_version { $b = ($b | insert create_new_version true) }
   request PUT $"/widget-templates/($uuid)" "update" $b
