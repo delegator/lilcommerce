@@ -4,6 +4,28 @@ LilCommerce is a local widget builder for BigCommerce Page Builder. It runs a sm
 
 > **One developer at a time.** Each widget maps to one template on the store and every push overwrites it. If two people work on the same widget at once, their pushes overwrite each other; if two people create the same new widget before either commits, BigCommerce gets duplicate templates.
 
+## Tour
+
+**Create a widget.** The index lists every widget with its check and push status. **New widget** scaffolds `widgets/<slug>/` from the starter and opens it.
+
+![Creating a widget from the index page](docs/media/create.gif)
+
+**Edit in your own editor.** The builder watches `widgets/`. Each save re-runs the check and the local preview; with auto-push on, a clean check pushes to BigCommerce and the BigCommerce pane shows the store's own render.
+
+![Saving config.json and template.html updates the local and BigCommerce previews](docs/media/edit.gif)
+
+**Catch mistakes before the store does.** BigCommerce accepts broken Handlebars and then fails the preview with a bare 502. The check names the file, line and fix, and nothing is pushed until it passes.
+
+![A missing {{/each}} shows a check error; fixing it clears the error](docs/media/check.gif)
+
+**Push or publish.** **Push** overwrites the current template version in place. **Publish version** creates a new one, so widgets already placed on pages keep theirs.
+
+![Push and Publish version buttons with their confirmations](docs/media/push.gif)
+
+**Built-in help.** The schema reference and Handlebars cheat sheet sit under every widget, and **Getting started** covers the whole loop.
+
+![Opening the schema reference and the Getting started page](docs/media/help.gif)
+
 ## Use it in a store project
 
 Add the flake input and import the module in your devshell. A complete `flake.nix` (the same shape as `examples/consumer/flake.nix`):
