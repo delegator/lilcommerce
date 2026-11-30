@@ -344,7 +344,10 @@ export def import-error [uuid: string, message: string]: nothing -> record {
 # Import page. result: `admin unmanaged`; deleted/note: from ?deleted= and ?note=.
 export def import-page [result: record, deleted?: any, note?: any]: nothing -> record {
   let body = if not $result.ok {
-    [(ARTICLE {class: [notice notice-failed], role: alert} [(P (text $result.error))])]
+    [(ARTICLE {class: [notice notice-failed], role: alert} [
+      (P (text $result.error))
+      (if ($result | get --optional detail) != null { P [(SMALL (text $result.detail))] } else { [] })
+    ])]
   } else if $result.total == 0 {
     [(P "The store has no custom widget templates.")]
   } else {
@@ -429,7 +432,7 @@ export def confirm-page [kind: string, target: record, error?: any]: nothing -> 
         title: "Delete widget"
         expected: $target.slug
         action: $"/w/($target.slug)/delete"
-        cancel: $"/w/($target.slug)"
+        cancel: "/"
         details: [
           [Name (text $target.name)]
           [Slug (CODE $target.slug)]

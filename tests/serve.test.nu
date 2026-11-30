@@ -446,9 +446,13 @@ $env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $multi) $multi)
 assert ((html-of (null | do $handler (req GET "/import"))) | str contains "Channel")
 
 # Error state: the bc error text, no table.
-$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log {ok: false, status: 401, data: null, error: (bc explain 401 list)} $store_tpls)
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log {ok: false, status: 401, data: null, error: "raw upstream detail"} $store_tpls)
 let err_page = (decoded (html-of (null | do $handler (req GET "/import"))))
 assert ($err_page | str contains (bc explain 401 list))
+assert ($err_page | str contains "raw upstream detail")
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log {ok: false, status: 401, data: null, error: (bc explain 401 list)} $store_tpls)
+let err_same = (decoded (html-of (null | do $handler (req GET "/import"))))
+assert equal ($err_same | split row (bc explain 401 list) | length) 2 "explain text shown once when error equals it"
 assert not ($err_page | str contains "<table")
 
 # Empty states.
@@ -465,6 +469,16 @@ assert not ($all_managed | str contains "<table")
 $env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $store_tpls) $store_tpls)
 let del_page = (html-of (null | do $handler ((req GET "/import") | upsert query {deleted: "<b>Old</b>"})))
 assert ($del_page | str contains "Deleted &lt;b&gt;Old&lt;/b&gt;.")
+
+# Uppercase uuid: the signal key and error id are lowercase in both places.
+let up_tpls = [(tpl AA-E5 Upper)]
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $up_tpls) $up_tpls)
+let up_page = (decoded (html-of (null | do $handler (req GET "/import"))))
+assert ($up_page | str contains '{"slug_aae5":"upper"}')
+assert ($up_page | str contains "data-bind:slug_aae5")
+assert ($up_page | str contains 'id="import-error-aae5"')
+assert not ($up_page | str contains "slug_AAE5")
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $store_tpls) $store_tpls)
 
 # POST imports: folder, settings off, pushed hash matching the pipeline.
 let res = ({slug_aa02: "hero"} | to json | do $handler (req POST "/import/aa-02") | str join)
@@ -494,6 +508,27 @@ let bad = ({slug_aab1: "Bad Slug"} | to json | do $handler (req POST "/import/aa
 assert ($bad | str contains 'id="import-error-aab1"')
 assert ($bad | str contains "Use lowercase letters, digits and single hyphens only")
 assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join "Bad Slug" | path exists)
+
+# Non-custom template: refused by uuid, nothing written.
+let pp = ({slug_aaff: "ppbanner"} | to json | do $handler (req POST "/import/aa-ff") | str join)
+assert ($pp | str contains 'id="import-error-aaff"') $pp
+assert ($pp | str contains "Only custom widget templates can be imported.") $pp
+assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join ppbanner | path exists)
+assert equal (.last settings.ppbanner) null
+assert equal (.last pushed.ppbanner) null
+
+# Malformed templates (null name, non-string template): refused before any write.
+let bad_tpls = [(tpl aa-d1 x {name: null}) (tpl aa-d2 y {template: null}) (tpl aa-d3 z {schema: "nope"})]
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $bad_tpls) $bad_tpls)
+for c in [[aa-d1 aad1 nulln] [aa-d2 aad2 nullt] [aa-d3 aad3 strs]] {
+  let out = ({($"slug_($c.1)"): $c.2} | to json | do $handler (req POST $"/import/($c.0)") | str join)
+  assert ($out | str contains $"id=\"import-error-($c.1)\"") $out
+  assert ($out | str contains "without a usable name, template or schema") $out
+  assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join $c.2 | path exists)
+  assert equal (.last $"settings.($c.2)") null
+  assert equal (.last $"pushed.($c.2)") null
+}
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $store_tpls) $store_tpls)
 
 # Template gone from the store: the bc error on the row.
 let gone = ({slug_dead00: "gone"} | to json | do $handler (req POST "/import/dead-00") | str join)
@@ -655,7 +690,7 @@ let out = (del-post $handler AA-04 {confirm: "Banner"})
 assert ($out | str contains "/import?deleted=Banner'") $out
 assert equal (deletes $bc_log | last) "delete aa-04"
 # Import: an uppercase uuid of an already-managed template is refused, nothing written.
-let again_upper = ({slug_AA02: "hero-upper"} | to json | do $handler (req POST "/import/AA-02") | str join)
+let again_upper = ({slug_aa02: "hero-upper"} | to json | do $handler (req POST "/import/AA-02") | str join)
 assert ($again_upper | str contains "Already imported as hero.") $again_upper
 assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join hero-upper | path exists)
 
@@ -687,10 +722,11 @@ for s in [
   "Card" "<code>card</code>" $card_dir "aa-01" $LOCAL_NOTE
   "Also delete the template from BigCommerce" 'data-bind:also_store' 'data-show="$also_store"' $STORE_WARNING
   'data-bind:confirm' 'data-attr:disabled="$confirm !== $expected"' '{"confirm":"","expected":"card","also_store":false}'
-  "@post('/w/card/delete')" 'id="confirm-error"' 'href="/w/card"' "Cancel" "Delete permanently"
+  "@post('/w/card/delete')" 'id="confirm-error"' "Cancel" "Delete permanently"
 ] {
   assert ($lconf | str contains $s) $"local confirm page lacks ($s)"
 }
+assert equal ($lconf | parse --regex '<a href="(?<h>[^"]*)"[^>]*>Cancel' | get h | first) "/" "local Cancel links to the list"
 assert not ($lconf | str contains "Store is live")
 # Store live: the store option carries the live warning too.
 $env.LILCOMMERCE_STORE_LIVE = "true"
@@ -757,6 +793,24 @@ assert ($out | str contains (bc explain 500 delete)) $out
 assert not ($out | str contains "/?deleted")
 assert ($card_dir | path exists)
 assert equal (deletes $bc_log | last) "delete aa-01"
+
+# also_store + store delete ok but the folder cannot be removed: the error says the template is gone.
+$env.LILCOMMERCE_BC_CLIENT = (
+  bc-stub $bc_log (list-ok $del_tpls) $del_tpls
+  | merge {delete: {|uuid|
+    ^chmod 555 $wdir
+    {ok: true, status: 204, data: null, error: ""}
+  }}
+)
+let out = (local-post $handler card {confirm: "card", also_store: true})
+^chmod 755 $wdir
+assert ($out | str contains 'id="confirm-error"') $out
+assert ($out | str contains "BigCommerce template was already deleted") $out
+assert ($out | str contains "re-create") $out
+assert ($card_dir | path exists)
+# rm emptied the folder before failing on the directory itself: put it back.
+rm --recursive --force $card_dir
+recreate-card
 
 # Exact slug, also_store false: folder gone, no store call, slug state reset.
 $env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $del_tpls) $del_tpls)

@@ -43,6 +43,7 @@ let outcome = try {
   assert equal $u1.data.current_version_uuid $v0
   print "ok forced update keeps current_version_uuid"
   let g1 = (bc template get $uuid)
+  assert $g1.ok $"get after update: ($g1 | to json --raw)"
   assert equal ($g1.data | get --optional storefront_api_query) $query
   print "ok query kept after update without --query"
 
@@ -51,6 +52,7 @@ let outcome = try {
   assert ($u2.data.current_version_uuid != $v0) "new version expected"
   print "ok --new-version changes current_version_uuid"
   let g2 = (bc template get $uuid)
+  assert $g2.ok $"get after --new-version: ($g2 | to json --raw)"
   assert equal ($g2.data | get --optional storefront_api_query) $query
   print "ok query kept after --new-version with --query"
 

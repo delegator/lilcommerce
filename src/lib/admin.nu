@@ -19,12 +19,12 @@ export def client []: nothing -> record {
 
 # Datastar signal holding a row's slug input (uuid dashes dropped).
 export def signal-key [uuid: string]: nothing -> string {
-  $"slug_($uuid | str replace --all '-' '')"
+  $"slug_($uuid | str replace --all '-' '' | str downcase)"
 }
 
 # Id of a row's inline error element.
 export def error-id [uuid: string]: nothing -> string {
-  $"import-error-($uuid | str replace --all '-' '')"
+  $"import-error-($uuid | str replace --all '-' '' | str downcase)"
 }
 
 # True for a template uuid safe to put in a route, href or @post: hex and dashes.
@@ -47,13 +47,17 @@ def non-empty-query [q: any]: nothing -> any {
 }
 
 # Custom templates on the store that no widget in widgets/ manages.
-# {ok, error, rows, total, managed}: rows sorted by name, each with a
+# {ok, error, detail?, rows, total, managed}: on failure error is the
+# explanation and detail the raw bc text when it differs.
+# rows sorted by name, each with a
 # pre-filled slug distinct from folders and from earlier rows. Templates whose
 # uuid fails `valid-uuid` get no row.
 export def unmanaged []: nothing -> record {
   let r = (do (client).list)
   if not $r.ok {
-    return {ok: false, error: $r.error, rows: [], total: 0, managed: []}
+    let explained = (bc explain $r.status "list")
+    let detail = if $r.error != $explained { $r.error } else { null }
+    return {ok: false, error: $explained, detail: $detail, rows: [], total: 0, managed: []}
   }
   let custom = ($r.data | default [] | where {|t| ($t | get --optional kind) == "custom" })
   let local = (widget list)
@@ -96,10 +100,21 @@ export def import-one [uuid: string, slug: string]: nothing -> record {
   if ($existing | is-not-empty) {
     return {ok: false, error: $"Already imported as ($existing | first).", slug: $slug}
   }
+  if ($tpl | get --optional kind) != "custom" {
+    return {ok: false, error: "Only custom widget templates can be imported.", slug: $slug}
+  }
+  let name = ($tpl | get --optional name)
+  let body = ($tpl | get --optional template)
+  let schema = ($tpl | get --optional schema)
+  if ($name | describe) != "string" or ($body | describe) != "string" or not (($schema | describe) =~ '^(list|table)') {
+    return {ok: false, error: "BigCommerce returned a template without a usable name, template or schema.", slug: $slug}
+  }
+  let query = (non-empty-query ($tpl | get --optional storefront_api_query))
+  # Computed before the write: nothing that can throw may sit between the
+  # folder landing and the store appends.
+  let hash = (payload-hash $name $body $schema $query)
   let w = (widget import $slug $tpl)
   if not $w.ok { return {ok: false, error: $w.error, slug: $slug} }
-  let query = (non-empty-query ($tpl | get --optional storefront_api_query))
-  let hash = (payload-hash $tpl.name $tpl.template $tpl.schema $query)
   null | .append $"settings.($slug)" --meta {autopush: false} --ttl "last:10" | ignore
   null | .append $"pushed.($slug)" --meta {hash: $hash, uuid: $uuid} --ttl "last:10" | ignore
   {ok: true, error: null, slug: $slug}
@@ -169,6 +184,7 @@ export def delete-local [slug: string, confirm: string, also_store: bool]: nothi
   let name = ($meta | get --optional name | default $slug | into string)
   if $confirm != $slug { return {ok: false, error: $LOCAL_CONFIRM_MISMATCH, name: $name} }
   let uuid = ($meta | get --optional bigcommerce.template_uuid)
+  mut store_deleted = false
   if $also_store and ($uuid | describe) == "string" {
     if not (valid-uuid $uuid) {
       return {ok: false, error: "widget.json has an invalid template uuid, so the store template cannot be deleted from here. Nothing was removed.", name: $name}
@@ -180,9 +196,15 @@ export def delete-local [slug: string, confirm: string, also_store: bool]: nothi
     }
     let d = (do (client).delete $uuid)
     if not $d.ok and $d.status != 404 { return {ok: false, error: $d.error, name: $name} }
+    $store_deleted = true
   }
   let r = (widget remove $slug)
-  if not $r.ok { return {ok: false, error: $r.error, name: $name} }
+  if not $r.ok {
+    let msg = if $store_deleted {
+      $"The BigCommerce template was already deleted, but the folder could not be removed: ($r.error) Pushing this widget again would re-create the template."
+    } else { $r.error }
+    return {ok: false, error: $msg, name: $name}
+  }
   null | .append $"settings.($slug)" --meta {autopush: true} --ttl "last:10" | ignore
   null | .append $"pushed.($slug)" --meta {} --ttl "last:10" | ignore
   {ok: true, error: null, name: $name}
