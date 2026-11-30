@@ -216,7 +216,7 @@ def push-label [status: any]: nothing -> string {
 }
 
 # Widget page header (#widget-header), holding the busy indicator (#busy).
-# w: {slug, name, template_uuid}; status: the stored status.<slug> meta or null.
+# w: {slug, name, template_uuid, storefront_api_query?}; status: the stored status.<slug> meta or null.
 export def widget-header [w: record, status?: any]: nothing -> record {
   let uuid = ($w | get --optional template_uuid)
   HEADER {id: widget-header} [
@@ -227,6 +227,9 @@ export def widget-header [w: record, status?: any]: nothing -> record {
         (if ($uuid | describe) == "string" { ["BigCommerce " (CODE $uuid)] } else { "not pushed" })
       ])
     ])
+    (if ($w | get --optional storefront_api_query | describe) == "string" and ($w.storefront_api_query != "") {
+      P [(SMALL "Uses a Storefront GraphQL query. LilCommerce keeps it and sends it on every push, but the local preview won't have its data.")]
+    } else { [] })
     (P [(SMALL $"Check: (check-label $status) · Last push: (push-label $status)")])
   ]
 }

@@ -205,6 +205,13 @@ assert ((decoded $wp) | str contains "@post('/w/card/push')")
 assert ((decoded $wp) | str contains "@post('/w/card/publish')")
 assert ((decoded $wp) | str contains "@post('/w/card/autopush')")
 assert not ($wp | str contains "Disabled: store is live")
+assert not ((decoded $wp) | str contains "Uses a Storefront GraphQL query.")
+# A widget carrying a Storefront query shows the note.
+widget scaffold "qnote" "Q Note" | ignore
+let qpath = ($env.LILCOMMERCE_WIDGETS_DIR | path join qnote widget.json)
+open $qpath | upsert bigcommerce.storefront_api_query "query { site { settings { storeName } } }" | save --force $qpath
+let qpage = (decoded (html-of (null | do $handler (req GET "/w/qnote"))))
+assert ($qpage | str contains "Uses a Storefront GraphQL query. LilCommerce keeps it and sends it on every push, but the local preview won't have its data.")
 # autopush was stored false above: the toggle starts off.
 assert ((decoded $wp) | str contains 'data-signals:autopush="false"')
 
@@ -342,8 +349,8 @@ $env.LILCOMMERCE_STORE_LIVE = "false"
 {autopush: true} | to json | do $handler (req POST "/w/card/autopush") | ignore
 let stub_log = $"($dir)/stub.log"
 let stub = {
-  create: {|name, template, schema| "create\n" | save --append $stub_log; {ok: true, status: 200, data: {uuid: "stub-uuid", current_version_uuid: "v1"}, error: ""} }
-  update: {|uuid, name, template, schema, nv| "update\n" | save --append $stub_log; {ok: true, status: 200, data: {uuid: $uuid, current_version_uuid: "v1"}, error: ""} }
+  create: {|name, template, schema, query| "create\n" | save --append $stub_log; {ok: true, status: 200, data: {uuid: "stub-uuid", current_version_uuid: "v1"}, error: ""} }
+  update: {|uuid, name, template, schema, nv, query| "update\n" | save --append $stub_log; {ok: true, status: 200, data: {uuid: $uuid, current_version_uuid: "v1"}, error: ""} }
   preview: {|uuid, config| "preview\n" | save --append $stub_log; {ok: true, status: 200, data: "<p>bc</p>", error: ""} }
 }
 def push-patches [patches: list] { $patches | where {|p| $p.data | any {|l| $l | str contains 'data-kind="push"' } } }

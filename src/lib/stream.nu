@@ -167,8 +167,10 @@ export def "stream widget-info" [slug: string]: nothing -> any {
   let meta = if ($w.meta | describe | str starts-with "record") { $w.meta } else { {} }
   let bc = ($meta | get --optional bigcommerce)
   let uuid = if ($bc | describe | str starts-with "record") { $bc | get --optional template_uuid } else { null }
+  let q = if ($bc | describe | str starts-with "record") { $bc | get --optional storefront_api_query } else { null }
   {
     slug: $slug
+    storefront_api_query: (if ($q | describe) == "string" { $q } else { null })
     name: ($meta | get --optional name | default $slug | into string)
     template_uuid: (if ($uuid | describe) == "string" { $uuid } else { null })
   }
