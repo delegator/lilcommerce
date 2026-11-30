@@ -210,6 +210,36 @@ do {
   assert (($squat | path type) == dir) "the squatting directory is left alone"
 }
 
+# --- data dir: store-dir writes <data_dir>/.gitignore (`*`) only if absent ------
+do {
+  let fresh = ($tmp | path join gi-fresh)
+  launch store-dir $fresh | ignore
+  assert equal (open --raw ($fresh | path join .gitignore)) "*\n"
+  let kept = ($tmp | path join gi-kept)
+  mkdir $kept
+  "# mine\n!keep\n" | save ($kept | path join .gitignore)
+  launch store-dir $kept | ignore
+  assert equal (open --raw ($kept | path join .gitignore)) "# mine\n!keep\n"
+}
+
+# --- lock: `running` reads <data_dir>/lilcommerce.pid ---------------------------
+const DEAD_PID = 2147483000
+# A live pid for "another LilCommerce" (killed at the end of the file).
+let LIVE_PID = (^sh -c 'sleep 600 >/dev/null 2>&1 & echo $!' | str trim | into int)
+do {
+  let d = ($tmp | path join lockunit)
+  mkdir $d
+  let lock = ($d | path join lilcommerce.pid)
+  assert equal (launch lock-path $d) $lock
+  assert equal (launch running $d) null
+  $"($LIVE_PID)\n4555\n" | save --force $lock
+  assert equal (launch running $d) {pid: $LIVE_PID, port: 4555}
+  $"($DEAD_PID)\n4555\n" | save --force $lock
+  assert equal (launch running $d) null
+  "garbage" | save --force $lock
+  assert equal (launch running $d) null
+}
+
 # --- supervision: a dying child stops the other, exit non-zero naming it -----
 def launcher-run [dir: string, watch_cmd: string, serve_cmd: string, extra: list<string> = []]: nothing -> record {
   let t0 = (date now)
@@ -253,6 +283,98 @@ do {
   assert ($out | str contains "server exited") $"output: ($out)"
   sleep 300ms
   assert (not (alive $pidf)) "watcher child should be stopped"
+}
+
+# --- banner: the printed URL is the bound address (127.0.0.1) -------------------
+do {
+  let dir = ($tmp | path join banner)
+  mkdir $dir
+  let r = (launcher-run $dir "sleep 30sec" "sleep 1sec; exit 2")
+  assert ($r.stdout =~ 'LilCommerce: http://127\.0\.0\.1:\d+') $"stdout: ($r.stdout)"
+  assert (not ($r.stdout | str contains "localhost")) $"stdout: ($r.stdout)"
+}
+
+# --- lock: one LilCommerce per data dir ---------------------------------------
+# Runs the launcher without --port (children exit at once if they ever start).
+def launcher-bare [dir: string, args: list<string> = [], --watch: string = "exit 5", --serve: string = "exit 5"]: nothing -> record {
+  with-env {LILCOMMERCE_WATCH_CMD: $watch, LILCOMMERCE_SERVE_CMD: $serve} {
+    ^timeout 20 nu -n $LAUNCHER --project $dir ...$args | complete
+  }
+}
+
+# A live lock refuses to start, whatever port flags are given, and touches nothing.
+do {
+  let dir = ($tmp | path join lock-live)
+  let data = ($dir | path join .data lilcommerce)
+  mkdir $data
+  let lock = ($data | path join lilcommerce.pid)
+  $"($LIVE_PID)\n4555\n" | save $lock
+  "4556\n" | save ($data | path join port)
+  let want = "lilcommerce: LilCommerce is already running for this project at http://127.0.0.1:4555 (stop it with Ctrl-C or lilcommerce:stop)"
+  for args in [[] [--reset-port] [--port 4999] [--port=4999 --reset-port]] {
+    let r = (launcher-bare $dir $args)
+    assert equal $r.exit_code 1 $"args ($args | to nuon): ($r.stdout)($r.stderr)"
+    assert equal ($r.stderr | str trim) $want $"args ($args | to nuon)"
+    assert (not ($r.stdout | str contains "LilCommerce: http")) "no banner"
+    assert equal (open --raw ($data | path join port)) "4556\n" "port cache untouched"
+    assert equal (open --raw $lock) $"($LIVE_PID)\n4555\n" "lock untouched"
+  }
+}
+
+# A stale lock (dead pid) is ignored, replaced by the launcher's own, and the
+# supervisor removes it when it exits.
+do {
+  let dir = ($tmp | path join lock-stale)
+  let data = ($dir | path join .data lilcommerce)
+  mkdir $data
+  let lock = ($data | path join lilcommerce.pid)
+  $"($DEAD_PID)\n4555\n" | save $lock
+  let seen = ($dir | path join seen)
+  let watch = $"open --raw ($lock) | save -f ($seen); sleep 30sec"
+  let r = (launcher-bare $dir --watch $watch --serve "sleep 2sec; exit 3")
+  let out = $"($r.stdout)($r.stderr)"
+  assert ($out | str contains "server exited") $"output: ($out)"
+  let port = (open --raw ($data | path join port) | str trim | into int)
+  let held = (open --raw $seen | lines)
+  assert not equal ($held | get 0 | into int) $DEAD_PID "stale lock replaced"
+  assert equal ($held | get 1 | into int) $port "lock records the port"
+  assert (not ($lock | path exists)) "lock removed when the supervisor exits"
+}
+
+# The lock is removed on Ctrl-C too (supervisor INT trap), but only its own.
+do {
+  let dir = ($tmp | path join lock-int)
+  mkdir $dir
+  let lock = ($dir | path join lilcommerce.pid)
+  let sup = ($LAUNCHER | path dirname | path join supervise.sh)
+  # sh writes its pid, then execs the supervisor under the same pid.
+  let script = $"echo $$ > ($lock); echo 1234 >> ($lock); exec bash ($sup) 2 sleep 30 sleep 30"
+  let r = (with-env {LILCOMMERCE_LOCK: $lock} { ^timeout -s INT 2 sh -c $script | complete })
+  assert ($r.stderr | str contains "lilcommerce: stopped") $"stderr: ($r.stderr)"
+  assert (not ($lock | path exists)) "lock removed on INT"
+
+  # A lock owned by another pid is left alone.
+  $"($DEAD_PID)\n1234\n" | save --force $lock
+  let r2 = (with-env {LILCOMMERCE_LOCK: $lock} { ^timeout -s INT 2 bash $sup 2 sleep 30 sleep 30 | complete })
+  assert ($r2.stderr | str contains "lilcommerce: stopped") $"stderr: ($r2.stderr)"
+  assert equal (open --raw $lock) $"($DEAD_PID)\n1234\n"
+}
+
+# No lock but the cached port is busy: the --reset-port hint, as before.
+do {
+  let dir = ($tmp | path join lock-busy)
+  let data = ($dir | path join .data lilcommerce)
+  mkdir $data
+  let p = (port)
+  $"($p)\n" | save ($data | path join port)
+  let j = job spawn { ^http-nu $"127.0.0.1:($p)" -c '{|req| "busy" }' o+e>| ignore }
+  mut tries = 0
+  while not (launch port-busy $p) and $tries < 50 { sleep 100ms; $tries += 1 }
+  let r = (launcher-bare $dir)
+  job kill $j
+  assert equal $r.exit_code 1 $"($r.stdout)($r.stderr)"
+  assert equal ($r.stderr | str trim) $"lilcommerce: Port ($p) \(cached in ($data)/port\) is in use. Stop the other process or run: lilcommerce --reset-port"
+  assert (not ($data | path join lilcommerce.pid | path exists)) "no lock written"
 }
 
 # --- children get the resolved settings as env ------------------------------
@@ -328,5 +450,6 @@ do {
   }
 }
 
+^kill $LIVE_PID
 rm -rf $tmp
 print "launch.test.nu: ok"

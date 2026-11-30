@@ -6,6 +6,8 @@
 # Source files are found via LILCOMMERCE_SRC (set by the package wrapper),
 # else this file's directory. Test seams: LILCOMMERCE_WATCH_CMD and
 # LILCOMMERCE_SERVE_CMD replace the children with a `nu -c <cmd>` script.
+# One instance per data dir: a live <data-dir>/lilcommerce.pid (see
+# launch.nu `running`) makes the launcher refuse to start.
 # The supervisor needs bash >= 5.1: LILCOMMERCE_BASH (set by the package
 # wrapper to Nix bash), else `bash` from PATH.
 
@@ -55,6 +57,12 @@ def --wrapped main [...args: string] {
     (launch settings --project=$f.project --widgets-dir=$f.widgets_dir --data-dir=$f.data_dir
       --port=$f.port --store-live=$f.store_live --preview-css=$f.preview_css)
   } catch {|e| fail $e.msg }
+  # Before any port handling: --reset-port/--port must not start a second
+  # server and watcher on the same store.
+  let other = (launch running $s.data_dir)
+  if $other != null {
+    fail $"LilCommerce is already running for this project at http://127.0.0.1:($other.port) \(stop it with Ctrl-C or lilcommerce:stop\)"
+  }
   let p = try { launch port $s --reset=$a.reset_port } catch {|e| fail $e.msg }
   if $p.source == explicit and (launch port-busy $p.port) {
     fail $"Port ($p.port) is in use. Stop the other process or choose another port."
@@ -75,11 +83,13 @@ def --wrapped main [...args: string] {
     http-nu -I ($src | path join lib) --datastar --store $store $"127.0.0.1:($p.port)" ($src | path join serve.nu)
   ])
 
-  print $"\nLilCommerce: http://localhost:($p.port)\n"
+  print $"\nLilCommerce: http://127.0.0.1:($p.port)\n"
   print $"  project ($s.project)\n  widgets ($s.widgets_dir)\n  state   ($s.data_dir) \(port ($p.source)\)\n"
 
   # Hand over to the supervisor (see supervise.sh for why it is not Nushell).
   let bash = ($env | get --optional LILCOMMERCE_BASH | default "" | if $in == "" { "bash" } else { $in })
+  # `exec` keeps this pid, so the lock names the supervisor, which removes it.
+  $env.LILCOMMERCE_LOCK = (launch write-lock $s.data_dir $nu.pid $p.port)
   exec $bash ($src | path join supervise.sh) ($watch | length) ...$watch ...$serve
 }
 

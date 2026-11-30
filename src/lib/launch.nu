@@ -1,6 +1,7 @@
 # Launcher logic for `lilcommerce`: settings (flag > env > default), the
 # stable cached port, the xs store location and argument parsing. Everything
-# here is pure except the port cache, the busy check and store-dir's mkdir/link.
+# here is pure except the port cache, the busy check, the instance lock and
+# store-dir's mkdir/link/.gitignore.
 
 use live.nu
 
@@ -112,6 +113,9 @@ def resolve-port [settings: record, --reset]: nothing -> record {
 export def store-dir [data_dir: string]: nothing -> string {
   let real = ($data_dir | path expand | path join store)
   mkdir $real
+  # Keep the state out of git even without the devshell's data-ignore.
+  let gi = ($data_dir | path expand | path join .gitignore)
+  if not ($gi | path exists) { "*\n" | save $gi }
   if ($"($real)/sock" | str length --utf-8-bytes) <= $SOCK_MAX { return $real }
   let name = $"lc-($data_dir | hash sha256 | str substring 0..11)"
   let tmp = ($env | get --optional TMPDIR | default "" | str trim --right --char "/")
@@ -126,6 +130,36 @@ export def store-dir [data_dir: string]: nothing -> string {
   }
   ^ln -s $real $link
   $link
+}
+
+# One LilCommerce per data dir: <data_dir>/lilcommerce.pid holds the
+# supervisor's pid and the port (one per line). The launcher writes it with its
+# own pid just before exec'ing the supervisor (same pid); supervise.sh removes
+# it on exit. A lock whose pid is not alive (or unreadable) is stale.
+export def lock-path [data_dir: string]: nothing -> string {
+  $data_dir | path expand | path join lilcommerce.pid
+}
+
+def pid-alive [pid: int]: nothing -> bool {
+  (do { ^kill -0 $pid } | complete).exit_code == 0
+}
+
+# The running instance for this data dir as {pid, port}, or null.
+export def running [data_dir: string]: nothing -> any {
+  let lock = (lock-path $data_dir)
+  if not ($lock | path exists) { return null }
+  let l = try { open --raw $lock | lines | each { str trim | into int } } catch { [] }
+  if ($l | length) < 2 { return null }
+  let r = {pid: $l.0, port: $l.1}
+  if $r.pid > 0 and (pid-alive $r.pid) { $r } else { null }
+}
+
+# Write the lock for pid/port (replacing a stale one).
+export def write-lock [data_dir: string, pid: int, port: int]: nothing -> string {
+  let lock = (lock-path $data_dir)
+  mkdir ($lock | path dirname)
+  $"($pid)\n($port)\n" | save --force $lock
+  $lock
 }
 
 # Parse the launcher's command line. Value flags accept `--flag v` and
