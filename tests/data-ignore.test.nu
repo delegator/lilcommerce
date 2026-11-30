@@ -109,5 +109,29 @@ do {
   assert ($r.stderr | str contains "data-ignore: could not update .gitignore; add /.data/ yourself")
 }
 
+# git check-ignore fails (exit 128) -> warn once, .gitignore left alone
+let failed = "data-ignore: git check-ignore failed; not changing .gitignore"
+do {
+  # corrupt index: rev-parse works, check-ignore dies with 128
+  let d = (fresh j --git)
+  "garbage\n" | save --force ($d | path join .git index)
+  "foo\n" | save ($d | path join .gitignore)
+  let r = (run-di $d ($d | path join .data))
+  assert equal $r.exit_code 0
+  assert equal $r.stdout ""
+  assert equal ($r.stderr | lines | where $it == $failed | length) 1 $"stderr: ($r.stderr)"
+  assert equal (open --raw ($d | path join .gitignore)) "foo\n"
+}
+do {
+  # GIT_DIR pointing at a non-repo inside a git checkout
+  let d = (fresh k --git)
+  mkdir ($d | path join plain)
+  let r = (with-env {GIT_DIR: ($d | path join plain)} { run-di $d ($d | path join .data) })
+  assert equal $r.exit_code 0
+  assert equal $r.stdout ""
+  assert ($r.stderr | str contains $failed) $"stderr: ($r.stderr)"
+  assert (not ($d | path join .gitignore | path exists)) "no .gitignore written"
+}
+
 rm -rf $tmp
 print "data-ignore tests passed"
