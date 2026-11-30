@@ -55,4 +55,19 @@ in
     ${lib.getExe runner} "$PWD/repo"
     touch $out
   '';
+
+  # The built package: the wrapper runs and ships the files it needs at runtime.
+  package =
+    pkg:
+    pkgs.runCommand "lilcommerce-package-check" { } ''
+      export HOME="$TMPDIR/home"
+      mkdir -p "$HOME"
+      share=${pkg}/share/lilcommerce
+      for f in "$share/supervise.sh" "$share/tests/bc.live.nu"; do
+        [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
+      done
+      ${lib.getExe pkg} --help > help.txt
+      grep -q -- "--reset-port" help.txt || { cat help.txt >&2; echo "unexpected --help output" >&2; exit 1; }
+      touch $out
+    '';
 }
