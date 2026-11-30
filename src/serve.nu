@@ -1,0 +1,167 @@
+# Widget builder server (http-nu). Run via the devshell: `widgets-serve` / `widgets`.
+# Libraries resolve through `-I src/lib`; state lives in the --store.
+#
+# Routes:
+#   GET  /                    index: widgets, single-developer warning, New widget form
+#   POST /new                 signals {slug, name} -> scaffold + redirect, or inline errors (SSE)
+#   GET  /w/:slug             widget page (404 page when the folder is missing)
+#   GET  /help/:page          help/<page>.md rendered (placeholder until written); page =~ ^[a-z-]+$
+#   POST /_changed            {path}            file watcher -> changed.<slug>   204
+#   POST /w/:slug/autopush    signals {autopush} -> settings.<slug>              204
+#   POST /w/:slug/push        -> changed.<slug> {path: null, mode: push}         204
+#   POST /w/:slug/publish     -> changed.<slug> {path: null, mode: publish}      204
+#   GET  /w/:slug/stream      (Accept: text/event-stream) Datastar patch stream
+#   GET  /static/pico.min.css $env.LILCOMMERCE_PICO_CSS (404 when unset or missing)
+#   *                         static files from src/static, else 404
+#
+# Any POST with a foreign Origin, or Sec-Fetch-Site other than same-origin/none,
+# gets 403 (another site's page must not push to the store via this server).
+
+use http-nu/router *
+use http-nu/datastar *
+use stream.nu *
+use views.nu *
+use widget.nu
+
+const STATIC_DIR = (path self static)
+const HELP_DIR = (path self help)
+
+def status [code: int]: nothing -> nothing {
+  null | metadata set { merge {'http.response': {status: $code}} }
+}
+
+def with-status [code: int]: any -> any {
+  $in | metadata set { merge {'http.response': {status: $code}} }
+}
+
+def not-found []: nothing -> any {
+  "Not found" | metadata set { merge {'http.response': {status: 404}} }
+}
+
+def bad-request [msg: string]: nothing -> any {
+  $msg | metadata set { merge {'http.response': {status: 400}} }
+}
+
+def run-request [slug: string, mode: string]: nothing -> any {
+  if not (stream valid-slug $slug) { return (not-found) }
+  null | .append $"changed.($slug)" --meta {path: null, mode: $mode} --ttl "last:10" | ignore
+  status 204
+}
+
+def new-widget [body: string, req: record]: nothing -> any {
+  let signals = ($body | from datastar-signals $req)
+  let slug = ($signals | get --optional slug | default "" | into string | str trim)
+  let name = ($signals | get --optional name | default "" | into string | str trim)
+  let slug_error = (widget valid-slug $slug)
+  let name_error = if $name == "" { "Enter a name." } else { null }
+  if $slug_error != null or $name_error != null {
+    return (new-form-errors $slug_error $name_error | each {|e| $e.__html | to datastar-patch-elements } | to sse)
+  }
+  let r = (widget scaffold $slug $name)
+  if not $r.ok {
+    return (new-form-errors $r.error null | each {|e| $e.__html | to datastar-patch-elements } | to sse)
+  }
+  [($"/w/($slug)" | to datastar-redirect)] | to sse
+}
+
+def index []: nothing -> any {
+  index-page (widget list | each {|w| $w | insert status (stream status $w.slug) })
+}
+
+def widget-screen [slug: string]: nothing -> any {
+  let info = if (stream valid-slug $slug) { stream widget-info $slug } else { null }
+  if $info == null { return (missing-page $slug | with-status 404) }
+  widget-page $info (stream status $slug) (stream autopush $slug)
+}
+
+def help [name: string]: nothing -> any {
+  if ($name | parse --regex '^[a-z-]+$' | is-empty) { return (not-found) }
+  let file = ($HELP_DIR | path join $"($name).md")
+  help-page $name (if ($file | path exists) { open --raw $file } else { null })
+}
+
+# Local exposure guard: a page on another site must not be able to POST here
+# (push to the store, scaffold widgets). Browsers send Origin and/or
+# Sec-Fetch-Site on cross-origin POSTs; the watcher's `http post` sends
+# neither, so a request without them is allowed.
+def cross-origin [req: record]: nothing -> bool {
+  let h = (
+    $req | get --optional headers | default {}
+    | items {|k, v| {($k | str downcase): $v} }
+    | reduce --fold {} {|it, acc| $acc | merge $it }
+  )
+  let port = ($env | get --optional LILCOMMERCE_PORT | default "3001")
+  let origin = ($h | get --optional origin)
+  let site = ($h | get --optional sec-fetch-site)
+  (
+    ($origin != null and $origin not-in [$"http://localhost:($port)" $"http://127.0.0.1:($port)"])
+    or ($site != null and $site not-in [same-origin none])
+  )
+}
+
+def forbidden []: nothing -> any {
+  "Forbidden: cross-origin request" | metadata set { merge {'http.response': {status: 403}} }
+}
+
+def static-or-404 [path: string]: nothing -> any {
+  let rel = ($path | str trim --left --char "/")
+  let file = ($STATIC_DIR | path join $rel)
+  if $rel == "" or ($rel | str contains "..") or not ($file | path exists) { return (not-found) }
+  .static $STATIC_DIR $rel
+}
+
+# Pico CSS lives in the Nix store; LILCOMMERCE_PICO_CSS is the file path.
+def pico []: nothing -> any {
+  let file = ($env | get --optional LILCOMMERCE_PICO_CSS | default "")
+  if $file == "" or not ($file | path exists) { return (not-found) }
+  open --raw $file | metadata set --content-type "text/css; charset=utf-8"
+}
+
+{|req|
+  # Hold the body: the guard below would otherwise consume $in.
+  let body = $in
+  if $req.method == "POST" and (cross-origin $req) { return (forbidden) }
+  $body | dispatch $req [
+    (route {method: GET path: "/"} {|req ctx| index })
+
+    (route {method: POST path: "/new"} {|req ctx| new-widget $in $req })
+
+    (route {method: GET path-matches: "/help/:page"} {|req ctx| help $ctx.page })
+
+    (route {method: POST path: "/_changed"} {|req ctx|
+      let body = try { $in | from json } catch { null }
+      let path = if ($body | describe | str starts-with "record") { $body | get --optional path } else { null }
+      if ($path | describe) != "string" { return (bad-request "expected JSON {path: string}") }
+      let slug = (stream slug-of $path)
+      if $slug != null {
+        null | .append $"changed.($slug)" --meta {path: $path} --ttl "last:10" | ignore
+      }
+      status 204
+    })
+
+    (route {method: POST path-matches: "/w/:slug/autopush"} {|req ctx|
+      if not (stream valid-slug $ctx.slug) { return (not-found) }
+      let v = ($in | from datastar-signals $req | get --optional autopush)
+      if ($v | describe) != "bool" { return (bad-request "expected signal autopush: bool") }
+      null | .append $"settings.($ctx.slug)" --meta {autopush: $v} --ttl "last:10" | ignore
+      status 204
+    })
+
+    (route {method: POST path-matches: "/w/:slug/push"} {|req ctx| run-request $ctx.slug push })
+
+    (route {method: POST path-matches: "/w/:slug/publish"} {|req ctx| run-request $ctx.slug publish })
+
+    (route {method: GET path-matches: "/w/:slug/stream" has-header: {accept: "text/event-stream"}} {|req ctx|
+      if not (stream valid-slug $ctx.slug) { return (not-found) }
+      stream follow $ctx.slug | to sse
+    })
+
+    (route {method: GET path-matches: "/w/:slug"} {|req ctx| widget-screen $ctx.slug })
+
+    (route {method: GET path: "/static/pico.min.css"} {|req ctx| pico })
+
+    (route {method: GET} {|req ctx| static-or-404 $req.path })
+
+    (route true {|req ctx| not-found })
+  ]
+}

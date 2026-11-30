@@ -1,0 +1,31 @@
+{{!--
+  Starter card widget. These notes are Handlebars comment blocks: they never
+  reach the page. Settings come from schema.json; sample values for the
+  builder preview come from config.json. Full reference: /help/schema-reference
+  (settings) and /help/handlebars (template syntax).
+
+  {{ }} vs {{{ }}}: {{title}} HTML-escapes the value, so merchant text can never
+  break the page. Use {{{ }}} (unescaped) only for trusted HTML, e.g. a
+  "code" setting you control. Keep {{body}} escaped.
+--}}
+<section class="card-grid">
+  <h2>{{heading}}</h2>
+  {{!--
+    Array loop: "cards" is an array setting in schema.json. {{#each cards}}
+    repeats the block once per card the merchant adds; inside it, {{title}}
+    means this card's title. To reach a top-level setting from inside the
+    loop, step out one scope with ../ — e.g. {{../heading}}.
+  --}}
+  {{#each cards}}
+    <article class="card">
+      {{!--
+        image.src guard: an imageManager value is an object; src is empty
+        until the merchant picks an image. {{#if}} skips the <img> instead of
+        rendering a broken one.
+      --}}
+      {{#if image.src}}<img src="{{image.src}}" alt="{{title}}">{{/if}}
+      <h3>{{title}}</h3>
+      <p>{{body}}</p>
+    </article>
+  {{/each}}
+</section>

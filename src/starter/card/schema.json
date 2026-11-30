@@ -1,0 +1,36 @@
+[
+  {
+    "type": "tab",
+    "label": "Content",
+    "sections": [
+      {
+        "settings": [
+          { "type": "text", "id": "heading", "label": "Heading", "default": "Featured" }
+        ]
+      }
+    ]
+  },
+  {
+    "type": "array",
+    "id": "cards",
+    "label": "Cards",
+    "entryLabel": "Card",
+    "defaultCount": 3,
+    "thumbnail": { "type": "image", "valueKey": "image.src" },
+    "schema": [
+      {
+        "type": "tab",
+        "label": "Card",
+        "sections": [
+          {
+            "settings": [
+              { "type": "text", "id": "title", "label": "Title", "default": "Card title" },
+              { "type": "code", "id": "body", "label": "Body", "default": "Card body text" },
+              { "type": "imageManager", "id": "image", "label": "Image" }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,378 @@
+use std/assert
+use widget.nu
+
+# Never reach BigCommerce from this test: no credentials, store marked live.
+hide-env --ignore-errors BC_STORE_HASH BC_ACCESS_TOKEN
+$env.LILCOMMERCE_STORE_LIVE = "true"
+$env.LILCOMMERCE_PREVIEW_CSS = ""
+
+let dir = (mktemp -d)
+$env.LILCOMMERCE_WIDGETS_DIR = $"($dir)/widgets"
+assert equal (widget scaffold card "Card").ok true
+
+let handler = (source ../src/serve.nu)
+
+def req [method: string, path: string, --sse] {
+  let headers = if $sse { {accept: "text/event-stream"} } else { {content-type: "application/json"} }
+  {method: $method, path: $path, headers: $headers, query: {}}
+}
+
+# resp: `metadata` of the response pipeline, taken before `let` (which drops metadata).
+def status-of [resp: any] {
+  $resp | get --optional 'http.response' | get --optional status
+}
+
+# --- POST /_changed: slug from the path, appended to changed.<slug> ---
+let p = ($env.LILCOMMERCE_WIDGETS_DIR | path join card template.html)
+let r = ({path: $p} | to json | do $handler (req POST "/_changed") | metadata)
+assert equal (status-of $r) 204
+assert equal (.last changed.card).meta.path $p
+
+# A file directly in widgets/ (no slug folder) is ignored.
+let before = (.last changed.card).id
+let r = ({path: ($env.LILCOMMERCE_WIDGETS_DIR | path join ".DS_Store")} | to json | do $handler (req POST "/_changed") | metadata)
+assert equal (status-of $r) 204
+assert equal (.last changed.card).id $before
+
+# --- Cross-origin POSTs are refused (local exposure) ---
+$env.LILCOMMERCE_PORT = "3001"
+def req-h [method: string, path: string, extra: record] {
+  {method: $method, path: $path, headers: ({content-type: "application/json"} | merge $extra), query: {}}
+}
+let before = (.last changed.card).id
+for h in [
+  {origin: "https://evil.example"}
+  {origin: "http://localhost:9999"}
+  {origin: "null"}
+  {"sec-fetch-site": "cross-site"}
+  {"sec-fetch-site": "same-site"}
+  {origin: "http://localhost:3001", "sec-fetch-site": "cross-site"}
+] {
+  let r = ({path: $p} | to json | do $handler (req-h POST "/_changed" $h) | metadata)
+  assert equal (status-of $r) 403 $"POST with ($h | to nuon) should be 403"
+  let r = ("{}" | do $handler (req-h POST "/w/card/push" $h) | metadata)
+  assert equal (status-of $r) 403 $"push with ($h | to nuon) should be 403"
+}
+assert equal (.last changed.card).id $before
+# The watcher's `http post` sends no Origin; the builder page is same-origin.
+for h in [
+  {}
+  {origin: "http://localhost:3001"}
+  {origin: "http://127.0.0.1:3001", "sec-fetch-site": "same-origin"}
+  {"sec-fetch-site": "none"}
+] {
+  let r = ({path: $p} | to json | do $handler (req-h POST "/_changed" $h) | metadata)
+  assert equal (status-of $r) 204 $"POST with ($h | to nuon) should be 204"
+}
+# GETs are not affected.
+let r = (null | do $handler (req-h GET "/" {origin: "https://evil.example"}) | metadata)
+assert equal (status-of $r) null
+
+# --- POST /w/:slug/autopush stores the Datastar signal ---
+assert equal (.last settings.card | default null) null
+let r = ({autopush: false} | to json | do $handler (req POST "/w/card/autopush") | metadata)
+assert equal (status-of $r) 204
+assert equal (.last settings.card).meta.autopush false
+
+# --- POST /w/:slug/push and /publish append a forced run ---
+let r = ("{}" | do $handler (req POST "/w/card/push") | metadata)
+assert equal (status-of $r) 204
+assert equal (.last changed.card).meta {path: null, mode: "push"}
+let r = ("{}" | do $handler (req POST "/w/card/publish") | metadata)
+assert equal (status-of $r) 204
+assert equal (.last changed.card).meta {path: null, mode: "publish"}
+
+# --- Patch classification ---
+# Every patch is one `data: elements` line (newlines are encoded as &#10;).
+# Kind of a patch line: its root element's first attribute (id or data-kind).
+def kind-of [line: string] {
+  let k = ($line | parse --regex '^data: elements <[a-z]+ (?:id|data-kind)="(?<k>[a-z-]+)"' | get --optional 0.k)
+  match $k {
+    "check" => "check"
+    "pane-local" => "local"
+    "pane-bc" => "bc"
+    "push" => "push"
+    "error" => "error"
+    "notice" => "notice"
+    _ => null
+  }
+}
+def kinds-of [elements: list<string>] { $elements | each {|l| kind-of $l } | compact }
+def busy-of [elements: list<string>] { $elements | where ($it | str starts-with 'data: elements <span id="busy"') }
+def first-kind [elements: list<string>, kind: string] { $elements | where {|l| (kind-of $l) == $kind } | first }
+
+# --- GET /w/:slug/stream: open run, then one run per change ---
+# A bad run (unknown mode makes `pipeline run` throw) must not kill the stream.
+job spawn {
+  sleep 500ms
+  null | .append changed.card --meta {path: null, mode: "bogus"}
+  sleep 300ms
+  null | .append changed.card --meta {path: "x"}
+}
+# open: busy check pane-local raw-local pane-bc raw-bc header busy (8)
+# bogus: busy error busy (3); auto: busy check pl rl push pb rb header busy (9)
+let elements = (
+  null | do $handler (req GET "/w/card/stream" --sse)
+  | lines
+  | where ($it | str starts-with "data: elements ")
+  | first 20
+)
+assert equal (kinds-of $elements) [check local bc error check local push bc]
+let busy = (busy-of $elements)
+assert equal ($busy | length) 6
+assert ($busy.0 | str contains 'aria-busy="true"')
+assert ($busy.1 | str contains 'aria-busy="false"')
+let err = (first-kind $elements error)
+assert ($err | str contains "Builder error: Run failed unexpectedly")
+assert ($err | str contains "--mode must be one of")
+assert not ($err | str contains "setTimeout")
+# Change run (stored autopush=false, store live): a skipped notification that
+# auto-dismisses. The live reason wins over auto-push off.
+let push = (first-kind $elements push)
+assert ($push | str contains "LILCOMMERCE_STORE_LIVE")
+assert not ($push | str contains "Auto-push is off.")
+assert ($push | str contains "setTimeout(")
+# The header is re-rendered after a run.
+assert ($elements | any {|l| $l | str starts-with 'data: elements <header id="widget-header"' })
+# Patches are single-line: the local pane carries the rendered starter in srcdoc.
+let pane = (first-kind $elements local)
+assert ($pane | str contains "srcdoc=")
+assert ($pane | str contains "Unstyled: set LILCOMMERCE_PREVIEW_CSS")
+# The BigCommerce pane says the widget was never pushed.
+assert ((first-kind $elements bc) | str contains "Not in BigCommerce yet")
+
+# --- Two streams on one slug: only the newest connection pushes ---
+let a_out = $"($dir)/stream-a.nuon"
+# Stream A (older): open run (8), then two frames as non-leader:
+# the notice once (1) + two render-only runs (8 each).
+job spawn {
+  null | do $handler (req GET "/w/card/stream" --sse)
+  | lines
+  | where ($it | str starts-with "data: elements ")
+  | first 25
+  | to nuon | save $a_out
+}
+sleep 400ms
+job spawn {
+  sleep 800ms
+  null | .append changed.card --meta {path: null, mode: "push"}
+  sleep 1500ms
+  null | .append changed.card --meta {path: null, mode: "push"}
+}
+# Stream B (newer, leader): open run (8) + two push runs (9 each).
+let b = (
+  null | do $handler (req GET "/w/card/stream" --sse)
+  | lines
+  | where ($it | str starts-with "data: elements ")
+  | first 26
+)
+mut waited = 0
+while not ($a_out | path exists) and $waited < 50 { sleep 100ms; $waited += 1 }
+let a = (open $a_out)
+assert equal (kinds-of $a) [check local bc notice check local bc check local bc]
+assert equal (kinds-of $b) [check local bc check local push bc check local push bc]
+assert ((first-kind $a notice) | str contains "This widget is open in a newer tab — pushes and notifications happen there.")
+assert not ((first-kind $a notice) | str contains "setTimeout")
+# Forced push from the leader (skipped only because the test store is marked live).
+assert ((first-kind $b push) | str contains "LILCOMMERCE_STORE_LIVE")
+
+# --- Pages ---
+def html-of [resp: any] {
+  if ($resp | describe | str starts-with "record") { $resp.__html } else { $resp | into string }
+}
+# Attribute values are entity-escaped by http-nu/html; decode quotes for readable assertions.
+def decoded [s: string] { $s | str replace --all "&#x27;" "'" | str replace --all "&quot;" '"' }
+
+let index = (html-of (null | do $handler (req GET "/")))
+assert ($index | str contains "One developer at a time")
+assert ($index | str contains 'href="/w/card"')
+assert ($index | str contains "becomes the folder name")
+assert ($index | str contains "shown to merchants in Page Builder under Custom")
+assert ($index | str contains 'href="/static/pico.min.css"')
+assert not ($index | str contains "cdn.jsdelivr.net")
+assert ($index | str contains "datastar")
+assert ((decoded $index) | str contains "@post('/new')")
+
+$env.LILCOMMERCE_STORE_LIVE = "false"
+let wp = (html-of (null | do $handler (req GET "/w/card")))
+assert ($wp | str contains "One developer at a time")
+for id in [pane-local pane-bc raw-local raw-bc notifications check widget-header busy] {
+  assert ($wp | str contains $'id="($id)"') $"widget page lacks #($id)"
+}
+assert ((decoded $wp) | str contains "data-init=\"@get('/w/card/stream')\"")
+assert ((decoded $wp) | str contains "@post('/w/card/push')")
+assert ((decoded $wp) | str contains "@post('/w/card/publish')")
+assert ((decoded $wp) | str contains "@post('/w/card/autopush')")
+assert not ($wp | str contains "Disabled: store is live")
+# autopush was stored false above: the toggle starts off.
+assert ((decoded $wp) | str contains 'data-signals:autopush="false"')
+
+$env.LILCOMMERCE_STORE_LIVE = "true"
+let wp_live = (html-of (null | do $handler (req GET "/w/card")))
+assert ($wp_live | str contains "Disabled: store is live")
+assert not ((decoded $wp_live) | str contains "@post('/w/card/push')")
+assert ((decoded $wp_live) | str contains "@post('/w/card/publish')")
+
+# --- Auto-push toggle: boolean attributes render only when true ---
+# The toggle's own <input> tag, not the whole page.
+def toggle-of [page: string] {
+  $page | parse --regex '(?<tag><input type="checkbox"[^>]*>)' | get 0.tag
+}
+def has-attr [tag: string, attr: string] {
+  $tag | parse --regex $'\s($attr)[\s>=]' | is-not-empty
+}
+def signal-of [page: string] {
+  $page | parse --regex 'data-signals:autopush="(?<v>[a-z]+)"' | get 0.v
+}
+for ap in [true false] {
+  {autopush: $ap} | to json | do $handler (req POST "/w/card/autopush") | ignore
+  $env.LILCOMMERCE_STORE_LIVE = "false"
+  let page = (html-of (null | do $handler (req GET "/w/card")))
+  let t = (toggle-of $page)
+  assert not (has-attr $t disabled) $"non-live toggle is disabled: ($t)"
+  assert equal (has-attr $t checked) $ap $"non-live toggle checked should be ($ap): ($t)"
+  assert equal (signal-of $page) ($ap | into string)
+  $env.LILCOMMERCE_STORE_LIVE = "true"
+  let page = (html-of (null | do $handler (req GET "/w/card")))
+  let t = (toggle-of $page)
+  assert (has-attr $t disabled) $"live toggle is not disabled: ($t)"
+  assert not (has-attr $t checked) $"live toggle is checked: ($t)"
+  # Auto-push is off while live, so the bound signal (which drives the switch) is false.
+  assert equal (signal-of $page) "false"
+}
+
+# Missing widget: 404 page with a way back.
+let r = (null | do $handler (req GET "/w/nope") | metadata)
+assert equal (status-of $r) 404
+let missing = (decoded (html-of (null | do $handler (req GET "/w/nope"))))
+assert ($missing | str contains "Widget 'nope' not found in widgets/")
+assert ($missing | str contains 'href="/"')
+
+# --- POST /new ---
+let bad = ({slug: "Bad Slug", name: "Bad"} | to json | do $handler (req POST "/new") | str join)
+assert ($bad | str contains "Use lowercase letters, digits and single hyphens only")
+assert ($bad | str contains 'id="slug-error"')
+let noname = ({slug: "promo", name: "  "} | to json | do $handler (req POST "/new") | str join)
+assert ($noname | str contains 'id="name-error"')
+assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join promo | path exists)
+let good = ({slug: "promo", name: "Promo"} | to json | do $handler (req POST "/new") | str join)
+assert ($good | str contains "/w/promo")
+assert equal (open ($env.LILCOMMERCE_WIDGETS_DIR | path join promo widget.json)).name "Promo"
+
+# --- GET /help/:page ---
+# Every help anchor check.mjs can emit (plus one per setting type) resolves to an element id.
+const CHECK_MJS = (path self ../src/lib/check.mjs)
+let check_src = (open --raw $CHECK_MJS)
+let types = ($check_src | parse --regex '(?s)SETTING_TYPES = \[(?<body>.*?)\]' | get 0.body | parse --regex '"(?<t>[A-Za-z]+)"' | get t)
+assert (($types | length) >= 15)
+let anchors = (
+  ($check_src | parse --regex '"(?<a>(?:handlebars|schema-reference)#[A-Za-z]+)"' | get a)
+  ++ ($types | each {|t| $"schema-reference#($t)" })
+  ++ ["schema-reference#conditional" "handlebars#syntax"]
+  | uniq
+)
+assert (($anchors | length) > 20)
+for a in $anchors {
+  let parts = ($a | split row "#")
+  let r = (null | do $handler (req GET $"/help/($parts.0)") | metadata)
+  assert equal (status-of $r) null $"GET /help/($parts.0) should be 200"
+  let body = (html-of (null | do $handler (req GET $"/help/($parts.0)")))
+  assert (not ($body | str contains "Help is coming")) $"($parts.0) not written"
+  assert ($body | str contains $'id="($parts.1)"') $"missing anchor ($a)"
+}
+for page in [getting-started schema-reference handlebars] {
+  assert (not ((html-of (null | do $handler (req GET $"/help/($page)"))) | str contains "Help is coming")) $"($page) not written"
+}
+let r = (null | do $handler (req GET "/help/Bad_Page") | metadata)
+assert equal (status-of $r) 404
+
+# --- views ---
+use views.nu *
+let at = ("2026-11-28T12:34:56" | into datetime)
+def push-ev [result: string, op: any, extra: record] {
+  {kind: push, result: $result, op: $op, reason: null, status: 200, detail: null,
+   template_uuid: "t-1", version_uuid: null, bc_error: null, at: $at} | merge $extra
+}
+let failed = (notification (push-ev failed update {status: 503, detail: "BigCommerce had a server error.", bc_error: "Service Unavailable"})).__html
+assert ($failed | str contains "Push failed (HTTP 503)")
+assert ($failed | str contains "BigCommerce had a server error.")
+assert ($failed | str contains "Service Unavailable")
+assert not ($failed | str contains "setTimeout")
+assert ($failed | str contains "Dismiss")
+let ok = (notification (push-ev ok update {version_uuid: "v-2"})).__html
+assert ($ok | str contains "setTimeout(")
+assert ($ok | str contains "Saved to BigCommerce · 12:34:56 · template t-1 · version v-2") $ok
+assert ((notification (push-ev ok create {version_uuid: "v-1"})).__html | str contains "Created in BigCommerce · 12:34:56 · template t-1 · version v-1")
+let published = (notification (push-ev ok publish {version_uuid: "v-3"})).__html
+assert ($published | str contains "Published new version · 12:34:56 · template t-1 · version v-3")
+assert ($published | str contains "Placed widgets stay on their old version until upgraded.")
+let skipped = (notification (push-ev skipped null {status: null, reason: "Auto-push is off."})).__html
+assert ($skipped | str contains "Auto-push is off.")
+assert ($skipped | str contains "setTimeout(")
+
+# srcdoc is attribute-escaped: quotes and ampersands cannot break out of the attribute.
+$env.LILCOMMERCE_PREVIEW_CSS = "https://cdn.example/a.css  https://cdn.example/b.css?x=1&y=2"
+let frame = (preview-frame pane-local '<p class="x">Tom & "Jerry"</p>').__html
+assert ($frame | str contains 'srcdoc="&lt;!DOCTYPE html&gt;')
+assert ($frame | str contains '&lt;p class=&quot;x&quot;&gt;Tom &amp; &quot;Jerry&quot;&lt;/p&gt;')
+assert ($frame | str contains 'href=&quot;https://cdn.example/a.css&quot;')
+assert ($frame | str contains 'href=&quot;https://cdn.example/b.css?x=1&amp;amp;y=2&quot;')
+assert not ($frame | str contains '"x"')
+assert not ($frame | str contains "Unstyled")
+$env.LILCOMMERCE_PREVIEW_CSS = ""
+assert ((preview-frame pane-local "<p>x</p>").__html | str contains "Unstyled: set LILCOMMERCE_PREVIEW_CSS — see README")
+let noted = (preview-frame pane-bc null "Not in BigCommerce yet").__html
+assert ($noted | str contains "Not in BigCommerce yet")
+assert not ($noted | str contains "<iframe")
+
+let panel = (check-panel [{level: error, file: "template.html", where: "line 3", message: "Unclosed {{#each}}",
+  fix: "Add {{/each}}.", help: "handlebars#each"}]).__html
+for s in ['id="check"' "error" "template.html" "line 3" "Unclosed {{#each}}" "Add {{/each}}." 'href="/help/handlebars#each"'] {
+  assert ($panel | str contains $s) $"check panel lacks ($s)"
+}
+assert ((check-panel []).__html | str contains "No problems found")
+assert ((single-dev-warning).__html | str contains "One developer at a time.")
+
+# --- Self-write double push: an auto run with an already-pushed payload does not push ---
+# After a create, set-uuid rewrites widget.json; the watcher's change frame must not
+# produce a second push (or toast).
+use stream.nu *
+$env.LILCOMMERCE_STORE_LIVE = "false"
+{autopush: true} | to json | do $handler (req POST "/w/card/autopush") | ignore
+let stub_log = $"($dir)/stub.log"
+let stub = {
+  create: {|name, template, schema| "create\n" | save --append $stub_log; {ok: true, status: 200, data: {uuid: "stub-uuid", current_version_uuid: "v1"}, error: ""} }
+  update: {|uuid, name, template, schema, nv| "update\n" | save --append $stub_log; {ok: true, status: 200, data: {uuid: $uuid, current_version_uuid: "v1"}, error: ""} }
+  preview: {|uuid, config| "preview\n" | save --append $stub_log; {ok: true, status: 200, data: "<p>bc</p>", error: ""} }
+}
+def push-patches [patches: list] { $patches | where {|p| $p.data | any {|l| $l | str contains 'data-kind="push"' } } }
+let first_run = (stream run-patches card auto --client $stub)
+assert equal (push-patches $first_run | length) 1
+assert ((push-patches $first_run | first).data | str join | str contains "Created in BigCommerce")
+assert equal ((.last pushed.card).meta.hash | describe) string
+assert equal (.last pushed.card).meta.uuid "stub-uuid"
+# The widget.json rewrite (uuid) triggers another auto run: no push, no toast.
+let second_run = (stream run-patches card auto --client $stub)
+assert equal (push-patches $second_run | length) 0
+# BigCommerce already has this payload: the pane is not marked stale.
+assert not ($second_run | any {|p| $p.data | any {|l| $l | str contains "Stale:" } })
+assert equal (open --raw $stub_log | lines) [create preview preview]
+# An explicit Push still pushes.
+let forced = (stream run-patches card push --client $stub)
+assert equal (push-patches $forced | length) 1
+assert equal (open --raw $stub_log | lines | last 2) [update preview]
+
+rm -rf $dir
+# --- Pico is served locally from LILCOMMERCE_PICO_CSS (no CDN at runtime) ---
+let pico_file = (mktemp -d | path join "pico-test.min.css")
+":root{--pico-test:1}" | save $pico_file
+$env.LILCOMMERCE_PICO_CSS = $pico_file
+let pico_meta = (null | do $handler (req GET "/static/pico.min.css") | metadata)
+assert ($pico_meta.content_type | str starts-with "text/css")
+let pico = (null | do $handler (req GET "/static/pico.min.css") | into string)
+assert equal $pico ":root{--pico-test:1}"
+hide-env LILCOMMERCE_PICO_CSS
+let r = (null | do $handler (req GET "/static/pico.min.css") | metadata)
+assert equal (status-of $r) 404
+
+print "serve.test.nu: ok"

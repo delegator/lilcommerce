@@ -1,0 +1,8 @@
+{
+  "heading": "Featured",
+  "cards": [
+    { "title": "First card", "body": "Short description of the first card.", "image": { "src": "https://placehold.co/600x400?text=One", "type": "IMAGE_MANAGER" } },
+    { "title": "Second card", "body": "Short description of the second card.", "image": { "src": "https://placehold.co/600x400?text=Two", "type": "IMAGE_MANAGER" } },
+    { "title": "Third card", "body": "Short description of the third card.", "image": { "src": "https://placehold.co/600x400?text=Three", "type": "IMAGE_MANAGER" } }
+  ]
+}
