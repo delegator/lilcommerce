@@ -88,11 +88,12 @@ def store-delete-screen [uuid: string]: nothing -> any {
   if not $t.ok {
     return (message-page "Not found" $t.error "/import" "← Import from store" | with-status 404)
   }
-  let refusal = (admin managed-refusal $uuid)
+  # The page (and its @post URL) uses the store's canonical uuid.
+  let refusal = (admin managed-refusal $uuid $t.template.uuid)
   if $refusal != null {
     return (message-page "Cannot delete here" $refusal "/" "← All widgets")
   }
-  confirm-page store ($t.template | upsert uuid $uuid)
+  confirm-page store $t.template
 }
 
 # POST: delete store template `uuid` when signal `confirm` is exactly its name.

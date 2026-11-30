@@ -395,7 +395,8 @@ def bc-stub [log: string, list: record, tpls: list, --delete-status: int = 204] 
     list: {|| "list\n" | save --append $log; $list }
     get: {|uuid|
       $"get ($uuid)\n" | save --append $log
-      let t = ($tpls | where uuid == $uuid)
+      # Case-insensitive, as BigCommerce may be: AA-01 finds aa-01 (returned canonical).
+      let t = ($tpls | where {|t| ($t.uuid | str lowercase) == ($uuid | str lowercase) })
       if ($t | is-empty) {
         {ok: false, status: 404, data: null, error: (bc explain 404 get)}
       } else {
@@ -636,6 +637,27 @@ let out = (del-post $handler aa-04 {confirm: "Banner"})
 assert ($out | str contains "/import?deleted=Banner&note=It+was+already+gone.'") $out
 let noted_page = (html-of (null | do $handler ((req GET "/import") | upsert query {deleted: "Banner", note: "It was already gone."})))
 assert ($noted_page | str contains "Deleted Banner. It was already gone.")
+
+# Uuid case cannot bypass the managed check (the route accepts any case).
+$env.LILCOMMERCE_BC_CLIENT = (bc-stub $bc_log (list-ok $del_tpls) $del_tpls)
+let before_deletes = (deletes $bc_log)
+let out = (del-post $handler AA-01 {confirm: "card"})
+assert ($out | str contains "Delete it from the widget list instead") $out
+assert not ($out | str contains "/import?deleted")
+let upper_conf = (decoded (html-of (null | do $handler (req GET "/import/AA-01/delete"))))
+assert ($upper_conf | str contains "Delete it from the widget list instead")
+assert not ($upper_conf | str contains "data-bind:confirm")
+assert equal (deletes $bc_log) $before_deletes "uppercase managed uuid deleted"
+# An unmanaged template reached by an uppercase uuid: page and delete use the canonical uuid.
+let upper_b = (decoded (html-of (null | do $handler (req GET "/import/AA-04/delete"))))
+assert ($upper_b | str contains "@post('/import/aa-04/delete')")
+let out = (del-post $handler AA-04 {confirm: "Banner"})
+assert ($out | str contains "/import?deleted=Banner'") $out
+assert equal (deletes $bc_log | last) "delete aa-04"
+# Import: an uppercase uuid of an already-managed template is refused, nothing written.
+let again_upper = ({slug_AA02: "hero-upper"} | to json | do $handler (req POST "/import/AA-02") | str join)
+assert ($again_upper | str contains "Already imported as hero.") $again_upper
+assert not ($env.LILCOMMERCE_WIDGETS_DIR | path join hero-upper | path exists)
 hide-env LILCOMMERCE_BC_CLIENT
 
 rm -rf $dir
